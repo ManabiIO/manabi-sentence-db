@@ -1,4 +1,4 @@
-# Everyday Japanese from Wikipedia and simulated reviews
+# Everyday Japanese from Wikipedia and crowdwritten examples
 
 This selection favors examples that make sense without the article title,
 photograph or preceding sentence. The selection is assistant-curated. All
@@ -98,12 +98,12 @@ text matched. The tables overlap across releases, so the row count includes
 duplicates. This comparison covers the local releases only. Native indexing,
 live search qualification and activation remain separate.
 
-## Separate conversation supplement
+## Original conversation supplement
 
 * [Yahoo Japan Conversation Initiation](https://github.com/yahoojapan/yj-ci-dataset/tree/5419a5be7a06ea37cb4aa99919955f9fed8dc0ae#license)
   offers crowdwritten text under CC BY 4.0. [Akasaki and Kaji](https://aclanthology.org/N19-1400/)
-  describe how it was collected. The [line list](../src/manabi_sentence_db/conversation_initiation_selection.json)
-  admits 104 independent remarks from the second field of `tgt-sep_train.tsv`.
+  describe how it was collected. The [initial line list](https://github.com/ManabiIO/manabi-sentence-db/blob/29d716d8a917ba3fa6e600ad0408688a9e7dcee2/src/manabi_sentence_db/conversation_initiation_selection.json)
+  admitted 104 independent remarks from the second field of `tgt-sep_train.tsv`.
   The selection omits news summaries, social posts, quotations, automatic split
   fragments and reactions that require the missing news story.
   The pinned training file has SHA-256
@@ -116,7 +116,9 @@ The assistant chose the examples from questions and everyday topics. The
 original punctuation stays intact, including the full stop after questions.
 Each work retains its one-based training line number and field ID. Adjacent
 training rows can never become context for one another. The separate archive
-can be imported alongside the 619-example batch above.
+can be imported alongside the 619-example batch above. The commands below
+use the selection in the current checkout. Use revision `29d716d` for the
+original 104 remarks or `474c336` for the expanded set of 163.
 
 ```sh
 mise run snapshot -- --source yahoo-conversation-ja --mode full --pinned-cache "$CHAT_CACHE" --output "$OUT/chat"
@@ -145,11 +147,108 @@ The two archives together contain 723 distinct texts across 518 works.
 Repeating the comparison against the same 37 verified tables found zero
 exact text matches. No global coverage or live index increase is inferred.
 
-## Further open Japanese source
+## Everyday questions from Japanese Visual Genome VQA
 
-* [Yahoo Japan Japanese Visual Genome VQA](https://github.com/yahoojapan/ja-vg-vqa/tree/9a19236618563ca9b08d9f1e5cfa8b2869714063#license)
-  offers 793,664 crowdwritten Japanese question-answer pairs under CC BY 4.0.
-  [Shimizu, Rong and Miyazaki](https://aclanthology.org/C18-1163/) describe
-  the collection. Select only standalone questions by `qa_id`, limit repetitive
-  counting and color questions and omit images, image-dependent questions
-  and short answers. The annotation license does not convey image rights.
+[Yahoo Japan's annotation release](https://github.com/yahoojapan/ja-vg-vqa/tree/9a19236618563ca9b08d9f1e5cfa8b2869714063#license)
+contains 793,664 questions collected from crowdworkers, eight per image.
+[Shimizu, Rong and Miyazaki (2018)](https://aclanthology.org/C18-1163/)
+describe the collection. The [adapter](../src/manabi_sentence_db/visual_genome.py)
+reads the Japanese annotations under CC BY 4.0. It never fetches photographs.
+The export omits answers and object annotations.
+
+Most questions make little sense away from their photographs. We looked for
+requests that a learner could use directly, including asking for directions,
+checking accessibility and asking about ingredients. Two Astra reviewers
+helped screen candidates. We excluded near-identical prompts, color and
+counting drills and three exact matches in the local comparison below.
+The [selection](../src/manabi_sentence_db/visual_genome_selection.json) pins
+67 original questions by QA ID. Each question retains its fullwidth question
+mark, source ID, release URL, authorship, credit and image-prompted tag.
+Two questions from the same image never become adjacent turns.
+
+Place the unmodified pinned README.md and question_answers.json.zip in
+`$VG_CACHE`, optionally gzip-compressed. The adapter verifies both files,
+the ZIP inventory, all 99,208 groups and the entire sequence of question IDs
+before emitting any work. Use a fresh output path for each build.
+
+```sh
+mise run snapshot -- --source yahoo-visual-genome-ja --mode full --pinned-cache "$VG_CACHE" --output "$OUT/vg"
+mise run build -- --snapshot "$OUT/vg/manifest.json" --format jsonl --shard-compression zstd --output "$OUT/vg-build"
+mise run verify-build -- --build "$OUT/vg-build"
+mise run export-normalized -- --build "$OUT/vg-build" --output "$OUT/questions.zip"
+mise run build-normalized-db -- --archive "$OUT/questions.zip" --output "$OUT/questions.sqlite"
+```
+
+Revision `00721940789108f3ab80690848bc922182471937` produced
+`build_7d85463f67584f09912e940ce8163e11` from snapshot
+`97fc93c34eda1a6b616a9626c8ed1841fe1b911995bba160e477525e311283f4`.
+The 23,242-byte normalized ZIP has SHA-256
+`2fac7e5bafc20e2a1b1d2ad8f19f440fd328ccb30082e51c63a197964386fc2c`.
+
+## More conversation starters
+
+The [expanded line list](../src/manabi_sentence_db/conversation_initiation_selection.json)
+adds 59 remarks to the original 104. Two Astra reviewers screened separate
+groups of everyday topics. A further pass looked for invitations, suggestions
+and observations that stand alone without the news story. We dropped one
+exact match in the earlier dialogue and questions archive. The original
+snapshot and the commands above still apply.
+
+Revision `474c336d899befddc28b34cb7ecd861e09357f2d` produced
+`build_0412f406ab474e808b5dbe1f601b4b05`. The 50,532-byte normalized ZIP
+has SHA-256
+`75f1f962ba13c936f2dbb99e45793fb579d444ac855261b88b9458b95146b720`.
+Use the new conversation archive in place of the 104-example archive.
+All 104 previous work, occurrence and sentence records matched exactly.
+
+## Further Japanese Wikipedia selection
+
+The [second selection](../sources/wikipedia-everyday-extra-20261001.json)
+uses the same verified October 1 snapshot and revision, ordinal and hash
+checks as the first. We looked for 773 additional topic titles through page
+ID 115,000, excluding 514,064 page IDs already selected or reserved.
+Of 150 matches, 135 yielded 9,919 candidates after extraction and quality
+checks. We selected 39 examples and recovered one more from the earlier
+shortlist for 演劇. The 40 examples span 32 additional articles, including
+ブランコ, 玩具 and メジロ. Article context, technical descriptions and incomplete
+sentences were common reasons to discard candidates.
+
+```sh
+mise run build -- --snapshot "$WIKIPEDIA_MANIFEST" \
+  --document-selection sources/wikipedia-everyday-extra-20261001.json --format jsonl \
+  --shard-compression zstd --output "$OUT/wiki-build"
+mise run verify-build -- --build "$OUT/wiki-build"
+mise run export-normalized -- --build "$OUT/wiki-build" --output "$OUT/wiki.zip"
+mise run build-normalized-db -- --archive "$OUT/wiki.zip" --output "$OUT/wiki.sqlite"
+```
+
+Revision `4c5eada995cb80bfb901ed2ebfeebc74d98d40e1` produced
+`build_f6ce3e8ca5dccece17d0c1ef9a00bc64`. The 20,629-byte normalized ZIP
+has SHA-256
+`a18faf196105be6872953488b8192c0188e7909093f6a470c2558be038304d76`.
+Of 1,520,837 pages scanned, 32 contributed text. Every occurrence matched
+the original ID, revision, ordinal and text. One adjacent pair retained its
+context links. Seven gaps remained unlinked.
+
+## Combined checks
+
+| Archive | Works | Exact texts | Added since the 723-example selection |
+| --- | ---: | ---: | ---: |
+| Wikipedia and simulated reviews | 414 | 619 | 0 |
+| Expanded conversation starters | 163 | 163 | 59 |
+| Visual Genome questions | 67 | 67 | 67 |
+| Further Wikipedia examples | 32 | 40 | 40 |
+| Total | 676 | 889 | 166 |
+
+The three new exports passed canonical build verification. We checked every
+selected text against the pinned source, compared SQLite work, occurrence
+and sentence records with their ZIP equivalents, and verified database
+integrity and foreign keys. No new occurrence carried a content flag or
+translation. All remain unreviewed.
+
+The comparison covered the previous 48 local archives plus the 619-example
+and 104-example archives. We verified each sentence table's digest and row
+count. The 39 distinct tables contain 6,621,235 rows including overlap.
+After removing the four matches described above, none of the 166 new NFC
+text hashes occurred in those tables. This measures local coverage only.
+There was no live index update.
