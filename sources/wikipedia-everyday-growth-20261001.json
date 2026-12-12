@@ -101,7 +101,6 @@
     "2164630",
     "2168627",
     "2180747",
-    "2180919",
     "2183731",
     "2197582",
     "2198028",
@@ -172,8 +171,7 @@
     "3109730",
     "3117663",
     "3229895",
-    "3254114",
-    "3268581"
+    "3254114"
   ],
   "examples": {
     "1690110": {"revision_id": "111168515", "sentences": [[135, "00df11dfe408bc0f310532ddb7d66d53a151a06556f2c7a0f6270e9c54a84793"]]},
@@ -274,7 +272,6 @@
     "2164630": {"revision_id": "107985702", "sentences": [[9, "c92122e56aebfd12283171259e655a6a5e4b6e454c514e649b13ac8243b43be6"]]},
     "2168627": {"revision_id": "107868398", "sentences": [[21, "340adf1cec53b0833c6a71207d29b7709f6ef99f85a30cedd37b84214dfab1ae"]]},
     "2180747": {"revision_id": "105410198", "sentences": [[5, "ae367b6dfc47b5ce45d7ffe7cb893ec7c81c663a1c2c2fe1d8768b232dff7e18"]]},
-    "2180919": {"revision_id": "108708889", "sentences": [[6, "9991e3c5d45d76bf7eded0928bf23de9b4fa08aea7bf4eaaa06db86fa194c295"]]},
     "2183731": {"revision_id": "106074063", "sentences": [[6, "cc3fc7361112ea23ffc42550e5b3aafb60b65a5f8057adb88a57e5e70d31b346"]]},
     "2197582": {"revision_id": "108250443", "sentences": [[46, "94d8d6406172fa017ed14ed67e64126f1db261648d3b8173dce17bec583c3f15"], [53, "1ad0765124b83e0f0ec2d3599d0a1d086a5cee205fbccfce750505340dc1289b"]]},
     "2198028": {"revision_id": "108328567", "sentences": [[1, "58de53dfa63d5fa2721ada6f4eb859fae9e32ac0823e986b52073e9d52bbddee"]]},
@@ -345,7 +342,6 @@
     "3109730": {"revision_id": "85271184", "sentences": [[3, "b4b170967b044f3f2b3772cb0f3bb565410e7dcc1e8d060d56582c37e4c98c02"]]},
     "3117663": {"revision_id": "106706904", "sentences": [[10, "14029f74d9fe5104638c66f9e5adcc7c147f86d90f4f78e25455914f56450ef1"]]},
     "3229895": {"revision_id": "96081295", "sentences": [[7, "05bdea7a0a3423b61041dc05ba52cfe6fc1d3ada841147acc98ce80ffd33ef84"]]},
-    "3254114": {"revision_id": "82547575", "sentences": [[10, "c9599e09b70ff77402dcdb90c81a9ea7aa1ea6001d5929585990564ac59bba22"]]},
-    "3268581": {"revision_id": "109033588", "sentences": [[137, "c4f28f40fc9f515dade4e2680c13265b653db266d923981d12a32de03655c7c9"]]}
+    "3254114": {"revision_id": "82547575", "sentences": [[10, "c9599e09b70ff77402dcdb90c81a9ea7aa1ea6001d5929585990564ac59bba22"]]}
   }
 }
