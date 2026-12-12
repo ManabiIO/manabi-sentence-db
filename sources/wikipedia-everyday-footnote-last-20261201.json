@@ -1,0 +1,60 @@
+{
+  "examples": {
+    "5088854": {
+      "revision_id": "108006264",
+      "sentences": [
+        [
+          10,
+          "ca1afc07fa5fb19c36f1aec1d6e11bfee86f9d3f4d873ed768fe7da92a6e0940"
+        ]
+      ]
+    },
+    "5099648": {
+      "revision_id": "105516137",
+      "sentences": [
+        [
+          9,
+          "1b66685ba082b8083921f3822a50cb6ba43623ffe180cc950a04e9547979e9be"
+        ]
+      ]
+    },
+    "5119940": {
+      "revision_id": "109626493",
+      "sentences": [
+        [
+          8,
+          "78b1e2879f5d1678408eaad5852674d60e42ce8432b3e7a1f23abe4d792e0036"
+        ]
+      ]
+    },
+    "5299379": {
+      "revision_id": "111764215",
+      "sentences": [
+        [
+          8,
+          "c6e4e0cfa814ba82fe77f776bb9fd4549db4e9f11aedb38ece46d203d9473f48"
+        ]
+      ]
+    },
+    "5301462": {
+      "revision_id": "111237343",
+      "sentences": [
+        [
+          14,
+          "d847668e4007d445afaec56d939e8e98b7238d9a772e2e217c71d4e5fc23e92a"
+        ]
+      ]
+    }
+  },
+  "extraction": "wikipedia-inline-footnotes-v1",
+  "page_ids": [
+    "5088854",
+    "5099648",
+    "5119940",
+    "5299379",
+    "5301462"
+  ],
+  "schema_version": 3,
+  "snapshot_id": "b3f34bf2ac4bb9ee3a441f3dc0ac738c8989dd645518c0927f63e9f9f0f49eb0",
+  "source_id": "wikipedia-ja"
+}
