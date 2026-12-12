@@ -58,3 +58,36 @@ for a total of 3,562 from 3,183 page IDs. None reached 0.55 character
 bigram Dice overlap against earlier selections or another new example.
 These texts already count in the research union. Use the matching partial
 snapshot for each selection and keep normalized review state unreviewed.
+
+## Inline footnote audit
+
+Run `PYTHONPATH=src python tools/wiki_footnotes.py /path/to/manifest.json`
+on a verified Japanese Wikipedia XML snapshot. Repeat `--page-id` to limit
+the audit to specified pages. The JSONL stream is research evidence only.
+It preserves unresolved input, candidate text, ordinal, revision, attribution
+and license. The v4 processor and the research union remain unchanged.
+
+[Template:Sfn](https://ja.wikipedia.org/wiki/Template:Sfn) invokes
+[Module:Footnotes](https://ja.wikipedia.org/wiki/Module:Footnotes), whose
+sfn function returns a ref tag. [Template:R](https://ja.wikipedia.org/wiki/Template:R)
+invokes [R/ref](https://ja.wikipedia.org/wiki/Template:R/ref), which may add
+visible page numbers. Restrict R to a single positional name. Only consider
+top-level plain calls between prose and 、 or 。. Require unchanged ordinal
+sequences, category lists and exact removal of unresolved markers. Template
+definitions can change independently of article revisions. Recheck before
+considering a versioned extraction change.
+
+The December pilot sampled cache chunks 0, 4, 8, 12 and 14 in revision
+order, 10,000 articles per full chunk. Among 44,966 pages, 6,829 had at
+most 100,000 code points and matched POSSIBLE. Shuffle these pages with
+Python Random seeded with footnote-v1. The first 500 yielded 1,007 candidate
+occurrences. Of these, 935 distinct texts from 218 pages were absent from
+the sorted research union. This sample deliberately favors citation-heavy
+articles and cannot estimate corpus-wide yield.
+
+Order the unseen texts by SHA-256 of ASCII footnote-v1 and their binary
+digest. Individually compare the first 150 and the first 150 subsequent
+alerts, including broken endings, unusual script runs and unresolved
+references. No pair showed an unintended join. Profile fragments, missing
+lists, awkward particles and a likely typo in a pickling article still
+occurred. Do not count these candidates as approved or exported examples.
