@@ -118,7 +118,7 @@ texts. Native indexing, search checks and activation are separate steps.
 
 ## Larger dialogue batches
 
-VFD v3 adds **2,416 distinct original Japanese turns** at 5,188 positions
+The initial VFD v3 selection added **2,416 distinct original Japanese turns** at 5,188 positions
 in 5,158 hypothetical conversations. Use the complete v3 export in place of
 the VFD portion of v2. Keep the AMI and JCommonsenseQA portions of the
 earlier combined export. There is no translation or recorded-speech claim.
@@ -145,7 +145,7 @@ near-repetitions and weaker selections. No final addition matched the local
 tables by exact NFC text or by the comparison key below. These results
 measure the available archives only. No production index was changed.
 
-The [positive selection](../src/manabi_sentence_db/vfd_selection.json)
+The [initial positive selection](https://github.com/ManabiIO/manabi-sentence-db/blob/09878cfa134ec37f86826b76d597018d2b562e17/src/manabi_sentence_db/vfd_selection.json)
 pins the release SHA-256 and one-based TSV data rows separately by field.
 All exact occurrences of the selected spoken units retain their original
 positions. The v3 adapter emits the tag `form:unpunctuated-selected`.
@@ -153,7 +153,7 @@ It preserves the author's spelling and absence of punctuation. The ordinary
 quality checks and reviewed omissions still apply. Older snapshots retain
 their original policies. All additions are marked `unreviewed`.
 
-### Verify or reproduce v3
+### Verify or reproduce the initial v3 selection
 
 Clean revision `09878cfa134ec37f86826b76d597018d2b562e17` used snapshot
 `c19763c402b4feacf803761763b681f62990c142855a5432265f470cb05ac07f`
@@ -161,6 +161,8 @@ and produced `build_658db5aaaa2ba7b0d0195ba982d9328d`. The normalized ZIP
 is 81,383,730 bytes with SHA-256
 `b675ca0a02671fc325f31a0c0dd81d3e108799687b05af92bf55b7e718c54fa3`.
 Use the original `yahoo-vfd.zip` in `$VFD_CACHE` and fresh output paths.
+The commands use the selection in the checkout. Pin the revision above for
+the first v3 selection or `7c799a6` for the expanded selection below.
 
 ```sh
 mise run snapshot -- --source yahoo-vfd-ja --mode full --pinned-cache "$VFD_CACHE" --output "$OUT/snapshot"
@@ -197,7 +199,7 @@ Supply only normalized corpus ZIPs as baselines. Optionally pass
 `--skip FILE` to prepare with a JSON array of previously screened text hashes.
 The December 12 run skipped the initial 6,401 screened hashes and used
 the 53 comparison archives above, yielding **24,722 candidates in 25
-packets**. These are pending review. The packets can be divided among
+packets**. The following pass used these packets. The packets can be divided among
 reviewers without repeating extraction or archive scans.
 
 For each reviewer, save one JSON array of approved `sha256` strings from
@@ -208,3 +210,48 @@ the publisher file and rejects unknown or duplicate decisions. The draft
 preserves existing pins and adds every exact occurrence of approved text.
 Review its diff before updating the selection, then build and verify once
 for the combined batch. Keep packets and source text outside Git.
+
+### Second VFD v3 selection
+
+The [expanded field list](../src/manabi_sentence_db/vfd_selection.json)
+adds 1,296 Japanese texts across 3,075 occurrences. Use this VFD partition
+in place of the initial v3 partition. AMI and JCommonsenseQA are unchanged.
+
+| VFD partition | Works | Occurrences | Distinct texts |
+| --- | ---: | ---: | ---: |
+| Initial v3 | 289,802 | 472,663 | 244,362 |
+| Expanded v3 | 290,616 | 475,738 | 245,658 |
+| Difference | 814 | 3,075 | 1,296 |
+
+Two Astra reviewers screened packets 0000–0011. One used a prefilter, so
+the selection does not imply individual review of every candidate.
+A separate pass examined 624 candidates with everyday openings in packets
+0012–0024, including plans, weather, work and meals. Together the passes
+nominated 1,337 texts. We removed four close variants and 37 weaker or
+context-dependent lines. The remaining texts did not match the earlier
+53 local archives or the initial v3 export under the comparison key above.
+This is a local comparison and does not measure live search growth.
+
+The compiler checked the packet digests, matched the approved text hashes
+against the pinned release and retained all 5,188 earlier position pins.
+It added 2,236 utterances and 839 verbal responses. The original human
+wording, absence of terminal punctuation, image-prompted context and
+`unreviewed` status remain intact. Neither images nor nonverbal actions
+are included.
+
+Clean revision `7c799a631782531b46a5cadf3d81cb10e9adb6b4` used the same
+snapshot and commands as the first v3 selection. The new build ID is
+`build_b18d0615ed8fb7c020bd9e2c859838b2`.
+The normalized ZIP is 81,764,297 bytes with SHA-256
+`be17922199be4c97867282df94388fd891d4a32bbc54dcc648c0e2d8b0707c25`.
+The archive member digests, SQLite integrity and foreign keys passed.
+All 472,663 earlier occurrence IDs retained their sentence IDs, work IDs
+and ordinals. The 3,075 additions span 3,070 source rows. We verified
+their text, source lines, licenses and empty content flags. The 2,261
+new occurrences with retained neighbors linked reciprocally within the
+same work and across consecutive ordinals only.
+
+For the next pass, the 12,098 remaining candidates from packets 0012–0024
+were repacked into 13 local packets. Every packet digest, text hash and
+copy count was checked against the updated selection and pinned source.
+These candidates are outside the export until explicitly selected.
