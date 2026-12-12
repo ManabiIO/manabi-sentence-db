@@ -582,12 +582,14 @@ def build_corpus(
                 source_stats: Counter = Counter()
                 examples = (selection.get("examples") if selection
                             and selection["source_id"] == source_id else None)
+                footnotes = examples is not None and selection["schema_version"] == 3
                 notify(f"{source_id}: processing cached snapshot")
                 documents = (
                     iter_documents(
                         manifest, manifest_path.parent, stats=source_stats,
                         **({"page_ids": page_ids} if selection is not None
                            and selection["source_id"] == source_id else {}),
+                        **({"footnotes": True} if footnotes else {}),
                         **({"progress": progress} if source["adapter"] == "wikimedia" else {}),
                     )
                     if source["adapter"] in {
@@ -613,6 +615,8 @@ def build_corpus(
                     if examples is not None:
                         from .document_selection import select_examples
 
+                        if footnotes:
+                            record["transformations"].append(selection["extraction"])
                         select_examples(record, examples[record["native_id"]], source_stats)
                     for license_value in [
                         record["license"],
@@ -1160,6 +1164,9 @@ def iter_records(build: Path, catalog: dict, source_id: str | None = None):
                                 and record["source_id"] == selection["source_id"]):
                             from .document_selection import check_examples
 
+                            if (selection["schema_version"] == 3
+                                    and selection["extraction"] not in record["transformations"]):
+                                raise DataError("Missing Wikipedia footnote transformation")
                             check_examples(record, selection["examples"][record["native_id"]])
                             remaining_examples.pop(record["native_id"], None)
                         if (

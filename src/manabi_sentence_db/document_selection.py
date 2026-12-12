@@ -9,11 +9,13 @@ EXAMPLE_TRANSFORMATION = "wikimedia-exact-examples-v1"
 
 def validate_selection(value: dict, snapshots: list[dict]) -> frozenset[str]:
     version = value.get("schema_version") if isinstance(value, dict) else None
-    if type(version) is not int or version not in {1, 2}:
+    if type(version) is not int or version not in {1, 2, 3}:
         raise DataError("Unsupported document selection schema")
     keys = {"schema_version", "source_id", "snapshot_id", "page_ids"}
-    if version == 2:
+    if version in {2, 3}:
         keys.add("examples")
+    if version == 3:
+        keys.add("extraction")
     if set(value) != keys:
         raise DataError("Unexpected or missing document selection fields")
     matches = [m for m in snapshots if m["source_id"] == value["source_id"]]
@@ -21,6 +23,14 @@ def validate_selection(value: dict, snapshots: list[dict]) -> frozenset[str]:
         raise DataError("Document selection must match one input source and snapshot")
     if matches[0]["source"]["adapter"] != "wikimedia":
         raise DataError("Document selection supports Wikimedia snapshots only")
+    if version == 3:
+        from .wikipedia_footnotes import TRANSFORMATION
+
+        source = matches[0]["source"]
+        if (value["extraction"] != TRANSFORMATION or value["source_id"] != "wikipedia-ja"
+                or source["language"] != "ja" or source["license"]["id"] != "CC-BY-SA-4.0"
+                or source.get("acquisition", {}).get("wiki_id") != "jawiki"):
+            raise DataError("Unknown extraction or incompatible Wikipedia source")
     ids = value["page_ids"]
     if not isinstance(ids, list) or not ids or any(
         not isinstance(item, str) or re.fullmatch(r"[1-9][0-9]*", item) is None
@@ -29,7 +39,7 @@ def validate_selection(value: dict, snapshots: list[dict]) -> frozenset[str]:
         raise DataError("Document selection requires a nonempty list of positive page-ID strings")
     if len(set(ids)) != len(ids):
         raise DataError("Duplicate document selection page ID")
-    if version == 2:
+    if version in {2, 3}:
         examples = value["examples"]
         if not isinstance(examples, dict) or set(examples) != set(ids):
             raise DataError("Exact examples must cover precisely the selected Wikimedia pages")

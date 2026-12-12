@@ -75,3 +75,78 @@ def test_review_deduplication_and_disjoint_alerts(audit):
         review.sample(rows, io.BytesIO(b""), expected, 2, b"x")
     with pytest.raises(ValueError, match="Invalid proposal"):
         review.sample([dict(rows[0], original="雪。")], io.BytesIO(union), expected, 2, b"x")
+
+
+def test_ordinary_copy_has_priority_and_foreign_markup_stays_unresolved(audit):
+    assert audit.recover("鳥が空を飛ぶ{{r|a}}。鳥が空を飛ぶ。") == []
+    assert audit.recover("鳥が空を飛ぶ{{r|a}}、南へ向かう{{unknown}}。") == []
+    assert audit.recover("鳥が空を飛ぶ{{r|a}}、南へ向かう{{r|b}}。") == [
+        (0, "鳥が空を飛ぶ\ufffc、南へ向かう\ufffc。", "鳥が空を飛ぶ、南へ向かう。")
+    ]
+
+
+def test_footnotes_require_snapshot_bound_pins_and_keep_gaps(tmp_path, monkeypatch):
+    import json
+    import zipfile
+
+    from manabi_sentence_db import demo
+    from manabi_sentence_db.build import build_corpus, iter_records, verify_build
+    from manabi_sentence_db.normalized import export_normalized
+    from manabi_sentence_db.serialization import (
+        DataError,
+        digest_json,
+        load_yaml,
+        read_json,
+        write_json,
+    )
+    from manabi_sentence_db.snapshot import snapshot_identity
+    from manabi_sentence_db.validation import text_sha256
+    from manabi_sentence_db.wikipedia_footnotes import TRANSFORMATION
+
+    monkeypatch.setattr(demo, "XML", demo.XML.replace(
+        "今日は公園まで歩きました。",
+        "鳥が空を飛ぶ{{r|a}}。今日は公園まで歩きました。"
+        "駅まで歩いた{{Sfn|田中|2020}}。鳥が空を飛ぶ{{r|b}}。",
+    ))
+    snapshot = demo.create_demo_snapshot(tmp_path / "source")
+    m = read_json(snapshot)
+    m["source"] = load_yaml(Path(__file__).resolve().parents[1] / "sources/wikipedia-ja.yaml")
+    m["source_id"] = m["source"]["id"]
+    m["source_config_sha256"] = digest_json(m["source"])
+    m["snapshot_id"] = snapshot_identity(m)
+    write_json(snapshot, m)
+    base = dict(source_id=m["source_id"], snapshot_id=m["snapshot_id"], page_ids=["1"])
+    path = tmp_path / "selection.json"
+    write_json(path, dict(base, schema_version=1))
+    before = tmp_path / "v1"
+    build_corpus([snapshot], before, document_selection=path)
+    original, = iter_records(before, verify_build(before))
+    assert [r["ordinal"] for r in original["sentences"]] == [1, 4]
+    pins = {"1": dict(revision_id="11", sentences=[
+        [0, text_sha256("鳥が空を飛ぶ。")], [3, text_sha256("鳥が空を飛ぶ。")],
+    ])}
+    for i, options in enumerate([
+        dict(schema_version=2), dict(schema_version=3, extraction="unknown"),
+        dict(schema_version=3), dict(schema_version=2, extraction=TRANSFORMATION),
+    ]):
+        write_json(path, dict(base, examples=pins, **options))
+        with pytest.raises(DataError):
+            build_corpus([snapshot], tmp_path / f"invalid{i}", document_selection=path)
+    write_json(path, dict(base, schema_version=3, extraction=TRANSFORMATION, examples=pins))
+    out = tmp_path / "recovered"
+    build_corpus([snapshot], out, document_selection=path, record_format="jsonl",
+                 shard_compression="zstd")
+    catalog = verify_build(out)
+    record, = iter_records(out, catalog)
+    assert TRANSFORMATION in record["transformations"]
+    assert TRANSFORMATION not in original["transformations"]
+    assert record["attribution"] == original["attribution"]
+    assert record["tags"] == original["tags"]
+    assert record["revision"] == original["revision"]
+    assert [r["ordinal"] for r in record["sentences"]] == [0, 3]
+    assert len({r["id"] for r in record["sentences"]}) == 2
+    with zipfile.ZipFile(export_normalized(out, tmp_path / "out.zip")) as z:
+        rows = list(map(json.loads, z.open("occurrences.jsonl")))
+        assert len(rows) == 2
+        assert all(not r["previous_id"] and not r["next_id"] for r in rows)
+        assert all(r["review_state"] == "unreviewed" for r in rows)

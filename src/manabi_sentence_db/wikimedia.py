@@ -280,7 +280,12 @@ def _extract_prose_items(wikitext: str, language: str) -> tuple[list[tuple[int, 
         raise PageTextLimitExceeded("Wikimedia page exceeds 1,000,000 Unicode characters")
     if re.match(r"\s*#(?:redirect|転送|リダイレクト)\b", wikitext, re.I):
         return [], []
-    code = mwparserfromhell.parse(wikitext)
+    parts, tags = _prose_parts(mwparserfromhell.parse(wikitext))
+    return _prose_units("".join(parts), language), tags
+
+
+def _prose_parts(code, footnotes=()):
+    """Render once, marking only explicitly identified top-level footnotes."""
     if any(_template_name(template) in _RESTRICTED_TEMPLATES for template in code.filter_templates()):
         return [], []
     categories: set[str] = set()
@@ -289,9 +294,9 @@ def _extract_prose_items(wikitext: str, language: str) -> tuple[list[tuple[int, 
         namespace, separator, title = target.partition(":")
         if separator and namespace.lower() in _CATEGORY_NAMESPACES and title.strip():
             categories.add("category:" + title.strip())
-    selected: list[str] = []
+    selected: list[str | None] = []
     ignored_level: int | None = None
-    for node in code.nodes:
+    for index, node in enumerate(code.nodes):
         if isinstance(node, nodes.Heading):
             title = node.title.strip_code().strip().lower()
             if ignored_level is not None and node.level <= ignored_level:
@@ -300,24 +305,32 @@ def _extract_prose_items(wikitext: str, language: str) -> tuple[list[tuple[int, 
                 ignored_level = node.level
             selected.append(_CONTEXT_SEPARATOR)
         elif ignored_level is None:
-            selected.append(_render(mwparserfromhell.wikicode.Wikicode([node])))
-    plain = "".join(selected)
+            selected.append(None if index in footnotes else _render(
+                mwparserfromhell.wikicode.Wikicode([node])
+            ))
+    return selected, sorted(categories)
+
+
+def _prose_units(plain: str, language: str) -> list[tuple[int, str]]:
     lines = [OMITTED_MARKUP if _LIST_LINE.match(line) else line for line in plain.splitlines()]
     sentences = [
         (ordinal, sentence)
         for ordinal, sentence in enumerate(split_sentences("\n".join(lines), language))
         if is_complete_sentence(sentence, language) and not any(mark in sentence for mark in "「」『』")
     ]
-    return sentences, sorted(categories)
+    return sentences
 
 
 def iter_documents(
     manifest: dict, snapshot_dir: Path, *, stats: Counter | None = None,
     page_ids: frozenset[str] | None = None,
-    progress=None,
+    progress=None, footnotes: bool = False,
 ) -> Iterator[dict]:
     source = manifest["source"]
     language = source["language"]
+    if footnotes and (source["id"] != "wikipedia-ja" or language != "ja"
+                      or source["license"]["id"] != "CC-BY-SA-4.0" or not page_ids):
+        raise ValueError("Footnote recovery requires selected Japanese Wikipedia pages")
     unmatched = set(page_ids) if page_ids is not None else None
     pages_seen = 0
     origin = urlsplit(source.get("acquisition", {}).get("api_url") or source["homepage"])
@@ -347,7 +360,13 @@ def iter_documents(
                 if stats is not None:
                     stats["wikimedia_pages_selected"] += 1
             try:
-                sentences, tags = _extract_prose_items(page["text"], language)
+                if footnotes:
+                    from .wikipedia_footnotes import recover_items
+
+                    recovered, tags = recover_items(page["text"])
+                    sentences = [(i, text) for i, _, text in recovered]
+                else:
+                    sentences, tags = _extract_prose_items(page["text"], language)
             except PageTextLimitExceeded:
                 if stats is not None:
                     stats["rejected:page-text-limit"] += 1
