@@ -44,6 +44,8 @@ def fixture(tmp_path, monkeypatch, rows=None, *, header=None, extra=None, mode=N
     monkeypatch.setattr(vfd, 'ARCHIVE_BYTES', path.stat().st_size)
     monkeypatch.setattr(vfd, 'TEXT_BYTES', len(payload))
     monkeypatch.setattr(vfd, 'ROW_COUNT', len(rows))
+    # Synthetic TSVs have no positions in the publisher's v3 selection.
+    monkeypatch.setattr(vfd, '_selected_fields', lambda: set())
     source = copy.deepcopy(load_source(Path('sources/yahoo-vfd-ja.yaml')))
     source['acquisition'].update(sha256=vfd.SHA256, size=vfd.ARCHIVE_BYTES)
     manifest = dict(schema_version=1, source_id=source['id'], source=source,
@@ -317,3 +319,57 @@ def test_cached_vfd_reuses_the_same_pinned_bytes_and_never_fetches(tmp_path, mon
     source["acquisition"]["spoken_unit_policy"] = "accept-anything"
     with pytest.raises(DataError, match="reviewed"):
         create_snapshot(source, tmp_path / "invalid", "full", pinned_cache=cache)
+
+
+def test_selected_fields_do_not_widen_other_turns_or_old_snapshots(tmp_path, monkeypatch):
+    turn = "明日は一緒に海へ行こうよ"
+    reply = "早めに集合しましょう"
+    manifest = fixture(tmp_path, monkeypatch, [
+        [turn, "image.jpg", "1", reply, "x"],
+        [reply, "image.jpg", "1", turn, "x"],
+    ])
+    monkeypatch.setattr(vfd, "_selected_fields", lambda: {(1, "utterance")})
+    stats = Counter()
+    first, second = [canonical_document(doc, manifest, stats, set())
+                     for doc in vfd.iter_documents(manifest, tmp_path, stats=stats)]
+    assert stats["vfd_selected_spoken_units"] == 1
+    assert stats["vfd_unpunctuated_polite_units"] == 2
+    assert [s["text"] for s in first["sentences"]] == [turn, reply]
+    assert [s["text"] for s in second["sentences"]] == [reply]
+    selected = first["sentences"][0]
+    assert selected["review_state"] == "unreviewed"
+    assert "form:unpunctuated-selected" in selected["tags"]
+    assert selected["native_id"] == "utterance" and selected["ordinal"] == 0
+    assert vfd.TRANSFORMATION in first["transformations"]
+
+    manifest["source"]["acquisition"]["spoken_unit_policy"] = vfd.POLITE_POLICY
+    monkeypatch.setattr(vfd, "_selected_fields", lambda: pytest.fail("v2 read v3 selection"))
+    old = canonical_document(next(vfd.iter_documents(manifest, tmp_path)), manifest, Counter(), set())
+    assert vfd.POLITE_POLICY in old["transformations"]
+    assert old["sentences"] == [first["sentences"][1]]
+
+
+@pytest.mark.parametrize("bad", [
+    "x", "待ってね", "何か飲みましょう", "一緒に遊ぼう。", "楽しいね？遊ぼうよ",
+    "明日は、みんなで、遊ぼうよ", "みんなで一緒に\n遊ぼうよ", "三枚におろしますますね",
+])
+def test_selection_cannot_bypass_form_and_exclusions(monkeypatch, tmp_path, bad):
+    manifest = fixture(tmp_path, monkeypatch, [[bad, "image.jpg", "0", "x", "x"]])
+    monkeypatch.setattr(vfd, "_selected_fields", lambda: {(1, "utterance")})
+    with pytest.raises(DataError, match="selected turn"):
+        next(vfd.iter_documents(manifest, tmp_path))
+
+
+@pytest.mark.parametrize("override", [
+    {"policy": vfd.POLITE_POLICY}, {"archive_sha256": "0" * 64}, {"non_verbal_response": [2]},
+    {"utterance": []}, {"utterance": [True]}, {"utterance": [0]}, {"utterance": "1"},
+    {"utterance": [vfd.ROW_COUNT + 1]}, {"utterance": [1, 1]}, {"verbal_response": [2, 1]},
+])
+def test_field_selection_pins_roles_release_and_positions(monkeypatch, override):
+    inventory = dict(policy=vfd.TRANSFORMATION, archive_sha256=vfd.SHA256,
+                     utterance=[1], verbal_response=[])
+    monkeypatch.setattr(vfd, "read_json", lambda _: inventory)
+    assert vfd._selected_fields() == {(1, "utterance")}
+    inventory.update(override)
+    with pytest.raises(DataError):
+        vfd._selected_fields()

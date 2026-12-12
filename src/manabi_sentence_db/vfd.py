@@ -25,7 +25,8 @@ ROW_COUNT = 314895
 # The actual publisher file uses gf_id, despite gfid in its README.
 HEADER = ("utterance", "image_path", "gf_id", "verbal_response", "non_verbal_response")
 PUNCTUATED_ONLY = "vfd-punctuated-spoken-pairs-v1"
-TRANSFORMATION = "vfd-spoken-pairs-v2"
+POLITE_POLICY = "vfd-spoken-pairs-v2"
+TRANSFORMATION = "vfd-spoken-pairs-v3"
 QUALITY_VERSION = "vfd-example-quality-v2"
 
 
@@ -65,6 +66,35 @@ def is_polite_turn(text):
     return 8 <= len(text) <= 64 and _POLITE_TURN.fullmatch(text) is not None
 
 
+def _selected_fields():
+    """Only explicit field positions in the immutable publisher TSV may opt in."""
+    selection = read_json(Path(__file__).with_name("vfd_selection.json"))
+    roles = ("utterance", "verbal_response")
+    if (not isinstance(selection, dict) or selection.get("policy") != TRANSFORMATION
+            or selection.get("archive_sha256") != SHA256
+            or set(selection) != {"policy", "archive_sha256", *roles}):
+        raise DataError("Invalid VFD spoken selection or release")
+    selected = set()
+    for role in roles:
+        positions = selection[role]
+        if (not isinstance(positions, list)
+                or any(type(i) is not int or not 1 <= i <= ROW_COUNT for i in positions)
+                or positions != sorted(set(positions))):
+            raise DataError("Invalid VFD field positions")
+        selected.update((n, role) for n in positions)
+    if not selected:
+        raise DataError("Empty VFD spoken selection")
+    return selected
+
+
+def _check_selected_turn(text):
+    normalized = unicodedata.normalize("NFC", text.strip())
+    if (not 10 <= len(normalized) <= 38 or is_polite_turn(normalized)
+            or not re.fullmatch(r"[ぁ-ゖァ-ヺー一-鿿々]+(?:、[ぁ-ゖァ-ヺー一-鿿々]+)?", normalized)
+            or assess_reviewed_unit(normalized)):
+        raise DataError("Unexpected VFD selected turn")
+
+
 def assess_reviewed_unit(text):
     """Withhold exact unchanged reviewed units; never correct their text."""
     normalized = unicodedata.normalize("NFC", text.strip())
@@ -76,7 +106,8 @@ def validate_source(source):
     if (source["id"] != "yahoo-vfd-ja" or source["language"] != "ja"
             or source["homepage"] != HOMEPAGE
             or source["license"] != {"id": "CC-BY-4.0", "url": "https://creativecommons.org/licenses/by/4.0/"}
-            or pin.get("spoken_unit_policy", PUNCTUATED_ONLY) not in (PUNCTUATED_ONLY, TRANSFORMATION)
+            or pin.get("spoken_unit_policy", PUNCTUATED_ONLY)
+            not in (PUNCTUATED_ONLY, POLITE_POLICY, TRANSFORMATION)
             or pin.get("revision") != REVISION or pin.get("sha256") != SHA256
             or type(pin.get("size")) is not int or pin["size"] != ARCHIVE_BYTES
             or pin.get("url") != f"https://codeload.github.com/yahoojapan/VFD-Dataset/zip/{REVISION}"):
@@ -87,13 +118,15 @@ def iter_documents(manifest, snapshot_dir, *, stats=None):
     stats = stats if stats is not None else Counter()
     source = manifest["source"]
     validate_source(source)
-    include_polite = source["acquisition"].get("spoken_unit_policy") == TRANSFORMATION
+    policy = source["acquisition"].get("spoken_unit_policy", PUNCTUATED_ONLY)
+    include_polite = policy in (POLITE_POLICY, TRANSFORMATION)
     entries = manifest["files"]
     if len(entries) != 1 or entries[0]["role"] != ROLE:
         raise DataError("Expected exactly one VFD publisher ZIP")
     path = safe_relative(snapshot_dir, entries[0]["path"])
     if path.stat().st_size != ARCHIVE_BYTES or sha256_file(path) != SHA256:
         raise DataError("VFD archive checksum or size mismatch")
+    selected = _selected_fields() if policy == TRANSFORMATION else set()
     try:
         with zipfile.ZipFile(path) as archive:
             members = archive.infolist()
@@ -129,6 +162,9 @@ def iter_documents(manifest, snapshot_dir, *, stats=None):
                     items = []
                     for role in ("utterance", "verbal_response"):
                         text = row[role]
+                        selected_turn = (count, role) in selected
+                        if selected_turn:
+                            _check_selected_turn(text)
                         # This is a deliberately narrow text-only subset, not a
                         # claim that punctuation proves completeness/naturalness.
                         # Withheld turns reserve gaps; never join independent rows.
@@ -140,7 +176,10 @@ def iter_documents(manifest, snapshot_dir, *, stats=None):
                             items.append(CONTEXT_BREAK)
                         else:
                             tags = ["role:" + role.replace("_", "-")]
-                            if not is_complete_sentence(text, "ja"):
+                            if selected_turn:
+                                stats["vfd_selected_spoken_units"] += 1
+                                tags.append("form:unpunctuated-selected")
+                            elif not is_complete_sentence(text, "ja"):
                                 if not include_polite or not is_polite_turn(text):
                                     stats["rejected:vfd-incomplete-unit"] += 1
                                     items.append(CONTEXT_BREAK)

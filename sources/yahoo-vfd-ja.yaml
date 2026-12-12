@@ -16,11 +16,11 @@ license_evidence:
 notes:
   - Publisher README grants CC BY 4.0. Paper section 3.2 documents Japanese utterances and verbal responses authored by crowdworkers, distinct from model-generated evaluation output.
   - Each TSV row is an independent two-turn prompt/response pair. Repeated image, gaze and utterance fields do not make separate candidate responses consecutive conversation turns.
-  - Keep punctuated speech and single unpunctuated turns with a conservative polite predicate ending. Tag the latter and preserve the exact text, including the lack of punctuation. All turns pass through the shared content and text-quality checks. Preserve omitted-turn gaps.
+  - Keep punctuated speech, single unpunctuated turns with a conservative polite predicate ending, and selected additional complete turns pinned by row and field. Distinguish the two unpunctuated forms with separate tags. Preserve the original punctuation and omitted-turn gaps. Shared content and quality checks apply to all turns.
   - Never import non_verbal_response as spoken Japanese. Do not download images, execute publisher code, infer translations, or claim these hypothetical crowdwritten conversations were recorded speech.
   - Visual references and colloquial forms remain. All imported occurrences are unreviewed; assistant development inspection is not native-speaker certification.
 acquisition:
-  spoken_unit_policy: vfd-spoken-pairs-v2
+  spoken_unit_policy: vfd-spoken-pairs-v3
   revision: 5cb774f44d8fa64e288cbb9b8e96c7aa5959ad62
   url: https://codeload.github.com/yahoojapan/VFD-Dataset/zip/5cb774f44d8fa64e288cbb9b8e96c7aa5959ad62
   size: 6576449
