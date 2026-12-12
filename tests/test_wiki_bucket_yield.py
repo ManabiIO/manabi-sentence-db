@@ -66,3 +66,31 @@ def test_rejects_bad_evidence(tmp_path, fault):
     entries = [row, row] if fault == "repeat" else [row]
     with pytest.raises(DataError):
         audit.measure(index(tmp_path, entries, complete=fault != "incomplete"), set())
+
+
+def test_extend_baseline_merges_overlaps_and_multiple_blocks(tmp_path):
+    texts = ["朝です。", "昼です。", "夜です。", "雨です。"]
+    keys = sorted(hashlib.sha256(t.encode()).digest() for t in texts)
+    baseline = tmp_path / "prior.bin"
+    prior = sorted([i.to_bytes(32, "big") for i in range(32769)] + keys[1:3])
+    baseline.write_bytes(b"".join(prior))
+    bucket(tmp_path, "new", [("ja", t) for t in texts] + [("en", "Rain.")])
+    output = tmp_path / "union.bin"
+    result = audit.extend_baseline(baseline, sha256_file(baseline), [tmp_path / "new"] * 2, output)
+    assert output.read_bytes() == b"".join(sorted(set(prior + keys)))
+    assert result == dict(baseline_ja=len(prior), distinct_ja=4, shared_ja=2,
+                          outside_baseline_ja=2, union_ja=len(prior) + 2, sha256=sha256_file(output))
+    with pytest.raises(DataError, match="fresh"):
+        audit.extend_baseline(baseline, sha256_file(baseline), [tmp_path / "new"], output)
+
+
+@pytest.mark.parametrize("data", [b"a", b"a" * 64, b"b" * 32 + b"a" * 32])
+def test_bad_baseline_never_published(tmp_path, data):
+    baseline = tmp_path / "prior.bin"
+    baseline.write_bytes(data)
+    bucket(tmp_path, "new", [("ja", "雪です。")])
+    output = tmp_path / "union.bin"
+    for digest in ["0" * 64, sha256_file(baseline)]:
+        with pytest.raises(DataError):
+            audit.extend_baseline(baseline, digest, [tmp_path / "new"], output)
+        assert not output.exists()

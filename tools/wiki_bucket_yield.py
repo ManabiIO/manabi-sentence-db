@@ -1,7 +1,9 @@
 """Measure Japanese text overlap across verified normalized bucket sentence tables."""
 
 import argparse
+import hashlib
 import json
+import struct
 import zipfile
 from pathlib import Path
 
@@ -32,6 +34,61 @@ def baseline_hashes(paths):
             prior.update(_japanese(archive, manifest))
             seen[digest] = count
     return prior
+
+
+def extend_baseline(prior, expected_sha256, archives, output):
+    """Merge a small set of normalized releases into a sorted exact Japanese index."""
+    if output.is_symlink() or output.exists() or output.resolve() != output.absolute():
+        raise DataError("Choose a fresh index outside symlinks")
+    additions = sorted(baseline_hashes(archives))
+    if not additions:
+        raise DataError("Expected at least one Japanese text")
+    width = hashlib.sha256().digest_size
+    shared = 0
+    with prior.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != expected_sha256:
+            raise DataError("Baseline digest mismatch")
+        stream.seek(0)
+        previous = b""
+        while block := stream.read(1024 * 1024):
+            if len(block) % width:
+                raise DataError("Incomplete baseline digest")
+            for (key,) in struct.iter_unpack("32s", block):
+                if key <= previous:
+                    raise DataError("Baseline must be strictly sorted")
+                previous = key
+        stream.seek(0)
+        with output.open("xb") as dest:
+            i = 0
+            while block := stream.read(1024 * 1024):
+                start = 0
+                while i < len(additions) and additions[i] <= block[-width:]:
+                    key = additions[i]
+                    lo, hi = start // width, len(block) // width
+                    while lo < hi:
+                        mid = (lo + hi) // 2
+                        if block[mid * width:(mid + 1) * width] < key:
+                            lo = mid + 1
+                        else:
+                            hi = mid
+                    offset = lo * width
+                    dest.write(block[start:offset])
+                    start = offset
+                    if block[start:start + width] == key:
+                        shared += 1
+                    else:
+                        dest.write(key)
+                    i += 1
+                dest.write(block[start:])
+            for key in additions[i:]:
+                dest.write(key)
+        prior_count = stream.tell() // width
+    total = prior_count + len(additions) - shared
+    if output.stat().st_size != total * width:
+        raise DataError("Incorrect merged index length")
+    return dict(baseline_ja=prior_count, distinct_ja=len(additions), shared_ja=shared,
+                outside_baseline_ja=len(additions) - shared, union_ja=total,
+                sha256=sha256_file(output))
 
 
 def measure(index_path, prior):
