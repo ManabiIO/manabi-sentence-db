@@ -275,7 +275,7 @@ request reports which sources failed and preserves completed snapshots.
 | `mrmp-ja` | CC BY-SA 4.0 | Pinned human multi-party chat; verifies exact publisher license/README, excludes profiles/evaluations, preserves utterance gaps |
 | `jmrd-ja` | CC BY-SA 4.0 | Authored movie conversation including first-party review grounding; excludes Wikipedia plots/bios and raw knowledge/questionnaires, preserving gaps; local raw evidence only |
 | `massive-ja` | CC BY 4.0 | Human-localized practical requests, requiring positive independent publisher reviews; translated origin labeled, with worker metadata and potentially mismatched English prompts excluded |
-| `yahoo-vfd-ja` | CC BY 4.0 | Crowdwritten spoken pairs with visual-context labels and omitted-turn gaps. Version 2 also admits single unpunctuated turns ending in selected polite forms. |
+| `yahoo-vfd-ja` | CC BY 4.0 | Crowdwritten spoken pairs with visual-context labels and omitted-turn gaps. [Version 3](docs/corpus-expansion.md#larger-dialogue-batches) adds selected everyday turns to the punctuated and polite forms. |
 | `ami-meeting-ja` | CC BY 4.0 | Selected professional Japanese translations of meeting speech with original English, split, meeting and turn IDs |
 | `jcommonsenseqa-ja` | CC BY-SA 4.0 | Selected standalone Japanese questions from JGLUE v1.3 training data, excluding choices and labels |
 | `asdc-main-ja` | CC BY 4.0 | Pinned human accommodation role-play; 210 main dialogue files only, verified corpus/collection evidence, no SCUD descriptions or scenarios |
