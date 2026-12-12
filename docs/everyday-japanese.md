@@ -129,6 +129,22 @@ mise run build-normalized-db -- --archive "$OUT/chat.zip" --output "$OUT/chat.sq
 Use the pinned README and training TSV directly in `$CHAT_CACHE`, with optional
 gzip compression. Omit the cache argument to acquire both files once.
 
+### Verified conversation import
+
+Revision `29d716d8a917ba3fa6e600ad0408688a9e7dcee2` produced
+`build_b27236d76a80c70bfb34ca3686b7c835` from snapshot
+`0dded0628f299e9e2bcaa07c0ce146f02830a5c882953283ae0edab22e698f32`.
+The normalized ZIP is 34,318 bytes with SHA-256
+`eca91af5e2874b4ae1989f9ebde2e2af96dae52e72e7bf695ad83fc0065fb255`.
+All 104 works contain one distinct sentence each, with no context links,
+translations or content flags. Every text matched the second field of its
+pinned TSV line. SQLite integrity, foreign keys and field comparisons against
+the normalized ZIP passed.
+
+The two archives together contain 723 distinct texts across 518 works.
+Repeating the comparison against the same 37 verified tables found zero
+exact text matches. No global coverage or live index increase is inferred.
+
 ## Further open Japanese source
 
 * [Yahoo Japan Japanese Visual Genome VQA](https://github.com/yahoojapan/ja-vg-vqa/tree/9a19236618563ca9b08d9f1e5cfa8b2869714063#license)
