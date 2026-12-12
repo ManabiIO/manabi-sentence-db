@@ -110,6 +110,14 @@ def canonical_document(
         from .alt_parallel import REVIEW_TRANSFORMATION
 
         record["transformations"].append(REVIEW_TRANSFORMATION)
+    if manifest["source"]["adapter"] == "ami-meeting":
+        from .ami import TRANSFORMATION
+
+        record["transformations"].append(TRANSFORMATION)
+    if manifest["source"]["adapter"] == "jcommonsenseqa":
+        from .jcommonsenseqa import TRANSFORMATION
+
+        record["transformations"].append(TRANSFORMATION)
     if manifest["source"]["adapter"] == "talpco":
         from .talpco import TRANSFORMATION
 
@@ -123,9 +131,10 @@ def canonical_document(
 
         record["transformations"].append(TRANSFORMATION)
     if manifest["source"]["adapter"] == "vfd":
-        from .vfd import QUALITY_VERSION, TRANSFORMATION
+        from .vfd import PUNCTUATED_ONLY, QUALITY_VERSION
 
-        record["transformations"] += [TRANSFORMATION, QUALITY_VERSION]
+        policy = manifest["source"]["acquisition"].get("spoken_unit_policy", PUNCTUATED_ONLY)
+        record["transformations"] += [policy, QUALITY_VERSION]
     if wikipedia_quality:
         from .wikipedia_quality import WIKIPEDIA_QUALITY_VERSION
 
@@ -149,7 +158,7 @@ def canonical_document(
             if PUBLISHER_CONTEXT_VERSION not in record["transformations"]:
                 record["transformations"].append(PUBLISHER_CONTEXT_VERSION)
             continue
-        if manifest["source"]["adapter"] in {"kyoto-wikipedia", "alt-parallel"}:
+        if manifest["source"]["adapter"] in {"kyoto-wikipedia", "alt-parallel", "ami-meeting"}:
             # Keep gaps from excluded pairs; spreadsheet/paragraph positions do
             # not authorize joining prose across omitted source material.
             ordinal = item["source_ordinal"]
@@ -528,6 +537,10 @@ def build_corpus(
                     from .jec_basic import iter_documents
                 elif source["adapter"] == "talpco":
                     from .talpco import iter_documents
+                elif source["adapter"] == "ami-meeting":
+                    from .ami import iter_documents
+                elif source["adapter"] == "jcommonsenseqa":
+                    from .jcommonsenseqa import iter_documents
                 elif source["adapter"] == "storybook-japan":
                     from .storybooks import iter_documents
                 elif source["adapter"] == "alt-parallel":
@@ -557,7 +570,11 @@ def build_corpus(
                            and selection["source_id"] == source_id else {}),
                         **({"progress": progress} if source["adapter"] == "wikimedia" else {}),
                     )
-                    if source["adapter"] in {"wikimedia", "jec-basic", "talpco", "kyoto-wikipedia", "alt-parallel", "yj-captions", "globalvoices", "storybook-japan", "jmrd", "massive", "vfd", "jaquad"}
+                    if source["adapter"] in {
+                        "wikimedia", "jec-basic", "talpco", "ami-meeting", "jcommonsenseqa",
+                        "kyoto-wikipedia", "alt-parallel", "yj-captions", "globalvoices",
+                        "storybook-japan", "jmrd", "massive", "vfd", "jaquad",
+                    }
                     else iter_documents(manifest, manifest_path.parent)
                 )
                 for raw in documents:

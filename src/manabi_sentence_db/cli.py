@@ -45,6 +45,10 @@ def parser() -> argparse.ArgumentParser:
     )
     snapshot.add_argument("--user-agent", default=os.getenv("SENTENCE_DB_USER_AGENT"))
     snapshot.add_argument(
+        "--pinned-cache", type=Path,
+        help="Use local pinned AMI, JCommonsenseQA or VFD files only (optional .gz suffix)",
+    )
+    snapshot.add_argument(
         "--article-cache", type=Path,
         help="Persistent URL-keyed cache for the explicitly selected Global Voices article",
     )
@@ -342,6 +346,8 @@ def main(argv: list[str] | None = None) -> int:
                     raise DataError(f"Unknown source: {args.source}")
                 if args.source == "all" and args.titles:
                     raise DataError("--title requires a single Wikimedia source")
+                if args.pinned_cache is not None and args.source == "all":
+                    raise DataError("--pinned-cache requires a single source")
                 selected = (
                     list(sources.values()) if args.source == "all" else [sources[args.source]]
                 )
@@ -369,6 +375,7 @@ def main(argv: list[str] | None = None) -> int:
                             args.output / source["id"] if args.source == "all" else args.output,
                             mode=args.mode,
                             article_cache=args.article_cache,
+                            pinned_cache=args.pinned_cache,
                             date=args.date
                             if args.source != "all" or source["adapter"] == "wikimedia"
                             else None,

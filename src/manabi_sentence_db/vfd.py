@@ -8,9 +8,10 @@ import stat
 import unicodedata
 import zipfile
 from collections import Counter
+from pathlib import Path
 
 from .segments import CONTEXT_BREAK
-from .serialization import DataError, canonical_json, safe_relative, sha256_file
+from .serialization import DataError, canonical_json, read_json, safe_relative, sha256_file
 from .text import is_complete_sentence
 
 ROLE = "yahoo-vfd-zip"
@@ -23,16 +24,45 @@ TEXT_BYTES = 34569789
 ROW_COUNT = 314895
 # The actual publisher file uses gf_id, despite gfid in its README.
 HEADER = ("utterance", "image_path", "gf_id", "verbal_response", "non_verbal_response")
-TRANSFORMATION = "vfd-punctuated-spoken-pairs-v1"
-QUALITY_VERSION = "vfd-example-quality-v1"
-# Exact whole spoken units from the 96-text November 4 assistant review.
-# Omit siblings too; source_unit must not re-expose a withheld utterance.
-REVIEWED_UNIT_EXCLUSIONS = {
-    "a38512515f361aa4d8dd4d22c01b6c789353fbb7bb7bad4f75c6443050aa0877":
-        "vfd-reviewed-wording",  # fresh retained sample 30
-    "ad943a0d9c33a49b7ab46560d5bf5ac3973050f2131984841e3b6f6a7aa27de1":
-        "vfd-reviewed-adult-context",  # fresh retained sample 73
-}
+PUNCTUATED_ONLY = "vfd-punctuated-spoken-pairs-v1"
+TRANSFORMATION = "vfd-spoken-pairs-v2"
+QUALITY_VERSION = "vfd-example-quality-v2"
+
+
+def _reviewed_units():
+    review = read_json(Path(__file__).with_name("vfd_reviewed_exclusions.json"))
+    if (review["schema_version"] != 1 or review["policy"] != QUALITY_VERSION
+            or review["archive_sha256"] != SHA256 or review["reviewer"] != "assistant"
+            or not review["units"]):
+        raise DataError("Unrecognized VFD review inventory")
+    # The recorded row locates an example. Match every copy of the exact
+    # publisher unit, before splitting, so siblings cannot re-expose it.
+    units = {}
+    for unit in review["units"]:
+        sha = unit["sha256"]
+        if (type(unit["row"]) is not int or not 1 <= unit["row"] <= ROW_COUNT
+                or unit["field"] not in {"utterance", "verbal_response"}
+                or unit["reason"] not in {"vfd-reviewed-wording", "vfd-reviewed-adult-context",
+                                          "vfd-reviewed-punctuation"}
+                or not re.fullmatch("[a-f0-9]{64}", sha) or sha in units):
+            raise DataError("Invalid or duplicate VFD reviewed unit")
+        units[sha] = unit["reason"]
+    return units
+
+
+REVIEWED_UNIT_EXCLUSIONS = _reviewed_units()
+
+
+_POLITE_TURN = re.compile(
+    r"[ぁ-ゖァ-ヺー一-鿿々〇0-9０-９]+(?:、[ぁ-ゖァ-ヺー一-鿿々〇0-9０-９]+)*"
+    r"(?:です|でした|でしょう|ます|ました|ません(?:でした)?|ましょう)(?:か|ね|よ|よね)?"
+)
+
+
+def is_polite_turn(text):
+    """Recognize one unpunctuated spoken unit, never the tail of several units."""
+    text = text.strip()
+    return 8 <= len(text) <= 64 and _POLITE_TURN.fullmatch(text) is not None
 
 
 def assess_reviewed_unit(text):
@@ -46,6 +76,7 @@ def validate_source(source):
     if (source["id"] != "yahoo-vfd-ja" or source["language"] != "ja"
             or source["homepage"] != HOMEPAGE
             or source["license"] != {"id": "CC-BY-4.0", "url": "https://creativecommons.org/licenses/by/4.0/"}
+            or pin.get("spoken_unit_policy", PUNCTUATED_ONLY) not in (PUNCTUATED_ONLY, TRANSFORMATION)
             or pin.get("revision") != REVISION or pin.get("sha256") != SHA256
             or type(pin.get("size")) is not int or pin["size"] != ARCHIVE_BYTES
             or pin.get("url") != f"https://codeload.github.com/yahoojapan/VFD-Dataset/zip/{REVISION}"):
@@ -56,6 +87,7 @@ def iter_documents(manifest, snapshot_dir, *, stats=None):
     stats = stats if stats is not None else Counter()
     source = manifest["source"]
     validate_source(source)
+    include_polite = source["acquisition"].get("spoken_unit_policy") == TRANSFORMATION
     entries = manifest["files"]
     if len(entries) != 1 or entries[0]["role"] != ROLE:
         raise DataError("Expected exactly one VFD publisher ZIP")
@@ -106,12 +138,17 @@ def iter_documents(manifest, snapshot_dir, *, stats=None):
                         elif reason := assess_reviewed_unit(text):
                             stats["rejected:" + reason] += 1
                             items.append(CONTEXT_BREAK)
-                        elif not is_complete_sentence(text, "ja"):
-                            stats["rejected:vfd-incomplete-unit"] += 1
-                            items.append(CONTEXT_BREAK)
                         else:
+                            tags = ["role:" + role.replace("_", "-")]
+                            if not is_complete_sentence(text, "ja"):
+                                if not include_polite or not is_polite_turn(text):
+                                    stats["rejected:vfd-incomplete-unit"] += 1
+                                    items.append(CONTEXT_BREAK)
+                                    continue
+                                stats["vfd_unpunctuated_polite_units"] += 1
+                                tags.append("form:unpunctuated-polite")
                             items.append({"native_id": role, "text": text,
-                                          "tags": ["role:" + role.replace("_", "-")],
+                                          "tags": tags,
                                           "content_flags": [], "translations": []})
                     url = f"{HOMEPAGE}/blob/{REVISION}/vfd.tsv#L{line_start}"
                     yield {"native_id": f"row-{count}", "language": "ja",

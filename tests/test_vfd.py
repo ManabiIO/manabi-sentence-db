@@ -268,3 +268,52 @@ def test_vfd_reviewed_exact_units_do_not_ban_related_photography_or_clothing():
     assert vfd.assess_reviewed_unit("私のファースト・トップレスよ。") == 'vfd-reviewed-adult-context'
     assert vfd.assess_reviewed_unit("この市場の日常風景を撮っています。") is None
     assert vfd.assess_reviewed_unit("私の新しいトップスよ。") is None
+    assert vfd.assess_reviewed_unit("三枚におろしますますね") == "vfd-reviewed-wording"
+    assert vfd.assess_reviewed_unit("いつもより、ますます元気になりましたね") is None
+    assert vfd.assess_reviewed_unit("何がいるのだろうか？。") == "vfd-reviewed-punctuation"
+    assert vfd.assess_reviewed_unit("何がいるのだろうか？") is None
+    assert vfd.assess_reviewed_unit("自力ででれる？助けが必要なら言って。") is None
+
+
+@pytest.mark.parametrize("text", [
+    "新しい靴を買いました", "よく似ていますよね", "私も手伝いましょうか",
+    "せっかくなので、ここで休みませんか", "何も見つかりませんでした",
+])
+def test_polite_speech_keeps_exact_text_and_prior_snapshot_behavior(tmp_path, monkeypatch, text):
+    manifest = fixture(tmp_path, monkeypatch, [[text, "image.jpg", "0", "いいですね。", "x"]])
+    stats = Counter()
+    raw = next(vfd.iter_documents(manifest, tmp_path, stats=stats))
+    record = canonical_document(raw, manifest, stats, set())
+    assert vfd.TRANSFORMATION in record["transformations"]
+    assert stats["vfd_unpunctuated_polite_units"] == 1
+    first, reply = record["sentences"]
+    assert first["text"] == text and first["tags"] == ["form:unpunctuated-polite", "role:utterance"]
+    assert [first["ordinal"], reply["ordinal"]] == [0, 1]
+    assert "form:unpunctuated-polite" not in reply["tags"]
+    del manifest["source"]["acquisition"]["spoken_unit_policy"]
+    old = canonical_document(next(vfd.iter_documents(manifest, tmp_path)), manifest, Counter(), set())
+    assert vfd.PUNCTUATED_ONLY in old["transformations"]
+    assert old["sentences"] == [reply]
+
+
+@pytest.mark.parametrize("text", [
+    "いいですね", "すぐに帰りますので", "朝はとても早くて", "空の青い自転車",
+    "これは？便利ですよ", "行きます。帰ります", "最初は\nうまくいきます",
+    "「今日は帰ります", "これは、楽しみ、、ですね", "これは＊＊さんです",
+    "山" * 63 + "です",
+])
+def test_reject_unfinished_mixed_or_ambiguous_unpunctuated_units(text):
+    assert not vfd.is_polite_turn(text)
+
+
+def test_cached_vfd_reuses_the_same_pinned_bytes_and_never_fetches(tmp_path, monkeypatch):
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    source = fixture(cache, monkeypatch)["source"]
+    (cache / "publisher.zip").rename(cache / "yahoo-vfd.zip")
+    monkeypatch.setattr("manabi_sentence_db.snapshot._download", lambda *a, **k: pytest.fail())
+    manifest = create_snapshot(source, tmp_path / "snap", "full", pinned_cache=cache)
+    assert len(list(vfd.iter_documents(json.loads(manifest.read_bytes()), manifest.parent))) == 2
+    source["acquisition"]["spoken_unit_policy"] = "accept-anything"
+    with pytest.raises(DataError, match="reviewed"):
+        create_snapshot(source, tmp_path / "invalid", "full", pinned_cache=cache)

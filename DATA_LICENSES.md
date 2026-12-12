@@ -172,3 +172,16 @@ Acquisition takes only the explicitly eligible HTML and that license file, never
 images, audio, or the mixed-license repository ZIP. The older Global ASP slides,
 current Markdown repository and Storybooks Japan can differ in text or license
 version; do not silently substitute them.
+
+## Meeting turns, visual dialogue and questions
+
+| Source | Rights and credit to preserve |
+| --- | --- |
+| [AMI Meeting Parallel Corpus](https://github.com/tsuruoka-lab/AMI-Meeting-Parallel-Corpus/tree/3f72877bf50b8ca83df79eb8d729e2dd5d79bea5) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Credit © 2020 The University of Tokyo, [Rikters, Ri, Li and Nakazawa](https://aclanthology.org/2020.wmt-1.74/), and the [original English AMI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/corpus/) contributors. Keep the split, meeting, turn and change notice with both languages. |
+| [VFD](https://github.com/yahoojapan/VFD-Dataset/tree/5cb774f44d8fa64e288cbb9b8e96c7aa5959ad62) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Credit [Kamezawa et al.](https://aclanthology.org/2020.emnlp-main.267/), Yahoo Japan Corporation and contributing crowdworkers. The selection includes speech only. The release grants no rights here to referenced images. |
+| [JCommonsenseQA](https://github.com/yahoojapan/JGLUE/tree/6f071c09316baae89c3d083a90985b4b1cb9968c) | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). Credit Yahoo Japan Corporation, Kawahara Lab at Waseda University, contributing crowdworkers and [Kurihara, Kawahara and Shibata](https://aclanthology.org/2022.lrec-1.317/). Retain the ConceptNet seed credit and selection notice. Share adaptations under the applicable ShareAlike terms. |
+
+The AMI README link label includes “ShareAlike”. Its link target and the
+[pinned legal code](https://github.com/tsuruoka-lab/AMI-Meeting-Parallel-Corpus/blob/3f72877bf50b8ca83df79eb8d729e2dd5d79bea5/LICENSE.md)
+both specify Attribution 4.0. The adapter verifies both files before emitting
+any pairs. See the [selection notes](docs/corpus-expansion.md) for scope.

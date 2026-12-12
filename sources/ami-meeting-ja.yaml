@@ -1,0 +1,29 @@
+schema_version: 1
+id: ami-meeting-ja
+title: AMI Meeting Parallel Corpus — selected Japanese meeting turns with original English
+language: ja
+adapter: ami-meeting
+homepage: https://github.com/tsuruoka-lab/AMI-Meeting-Parallel-Corpus
+license:
+  id: CC-BY-4.0
+  url: https://creativecommons.org/licenses/by/4.0/
+attribution:
+  text: >-
+    AMI Meeting Parallel Corpus © 2020 The University of Tokyo.
+    Matīss Rikters, Ryokan Ri, Tong Li and Toshiaki Nakazawa (2020),
+    Document-aligned Japanese-English Conversation Parallel Corpus, WMT 2020.
+    Original English transcripts by the AMI Meeting Corpus contributors
+    (https://groups.inf.ed.ac.uk/ami/corpus/). CC BY 4.0.
+    Manabi selected paired turns, normalized NFC and trimmed edge whitespace.
+  url: https://github.com/tsuruoka-lab/AMI-Meeting-Parallel-Corpus/tree/3f72877bf50b8ca83df79eb8d729e2dd5d79bea5
+license_evidence:
+  - https://github.com/tsuruoka-lab/AMI-Meeting-Parallel-Corpus/blob/3f72877bf50b8ca83df79eb8d729e2dd5d79bea5/LICENSE.md
+  - https://github.com/tsuruoka-lab/AMI-Meeting-Parallel-Corpus/blob/3f72877bf50b8ca83df79eb8d729e2dd5d79bea5/README.md
+  - https://groups.inf.ed.ac.uk/ami/corpus/
+  - https://aclanthology.org/2020.wmt-1.74/
+notes:
+  - The README uses the word ShareAlike but links to BY 4.0. The pinned LICENSE.md contains the CC BY 4.0 legal code. The underlying English transcripts are also CC BY 4.0.
+  - Professional translators translated the English transcripts into Japanese. The English companion is the original speech transcript. No native-speaker review is asserted.
+  - Assistant-selected complete pairs only. Keep the original split, meeting ID and turn number. Withheld turns break context. No audio, images, speaker profiles or unselected transcripts in the corpus.
+acquisition:
+  revision: 3f72877bf50b8ca83df79eb8d729e2dd5d79bea5

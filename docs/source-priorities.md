@@ -96,13 +96,14 @@ also uses the word “ShareAlike” in its link label. The [English AMI source](
 licenses its transcripts under CC BY 4.0, and the [construction paper](https://aclanthology.org/2020.wmt-1.74/)
 documents the English-to-Japanese translation direction.
 
-Automated admission is deferred. A conservative text screen flagged 6,361 pairs,
+Only [individually selected turns](corpus-expansion.md) are enabled. A conservative text screen flagged 6,361 pairs,
 but assistant review found only five suitable bilingual examples in a deterministic
 36-pair sample. Recognition errors, detached utterances and misleading translations
-survived the screen. Reuse the pinned source hashes, evidence and pilot decisions
-in `data/research/ami-meeting-parallel-20261124/` before considering a per-turn
-allowlist. Preserve exact text, both source credits, meeting/turn IDs, and the
-Japanese translated-origin label.
+survived the screen. The allowlist now binds 283 pairs to all five pinned
+release files. Reuse the original cache at
+`data/research/ami-meeting-parallel-20261124/source/` when available.
+Keep both languages, both credits, meeting and turn IDs, and the Japanese
+translated-origin label when extending the selection.
 
 ## Next structured datasets
 
@@ -111,13 +112,13 @@ Japanese translated-origin label.
 | STAIR Captions (enabled) | [Publisher](https://github.com/STAIR-Lab-CIT/STAIR-captions), CC BY 4.0 | README rechecked; Japanese image captions. Images require separate rights. |
 | Japanese Visual Genome VQA | [Publisher](https://github.com/yahoojapan/ja-vg-vqa), reported CC BY 4.0 | Verify downloadable text license; many answers are fragments. |
 | YJ Captions (adapter enabled) | [Pinned publisher](https://github.com/yahoojapan/YJCaptions/blob/2f2d6de87ce90b7ff1fd318efef17b1ce0e127db/README.md), verified CC BY 4.0 | Human original Japanese caption text only; complete-caption gate and separate works; no English alignment inferred from image IDs. Full admission, overlap and serving growth remain to be measured. |
-| Yahoo VFD (enabled; refined source published and active locally) | [Pinned publisher](https://github.com/yahoojapan/VFD-Dataset/tree/5cb774f44d8fa64e288cbb9b8e96c7aa5959ad62), CC BY 4.0 | Conservative punctuated spoken pairs; no images/non-verbal actions. The refined November 4 source is published and the validated local consumer has 218,927 eligible VFD texts. Reuse [completed admission evidence](corpus-progress.md#latest-consumer-checkpoint-2491076-texts-active-locally); do not repeat the historical pending work below. |
+| Yahoo VFD (enabled) | [Pinned publisher](https://github.com/yahoojapan/VFD-Dataset/tree/5cb774f44d8fa64e288cbb9b8e96c7aa5959ad62), CC BY 4.0 | [Version 2](corpus-expansion.md) adds unpunctuated polite speech. The [November 4 consumer checkpoint](corpus-progress.md#latest-consumer-checkpoint-2491076-texts-active-locally) covers the older punctuated selection with 218,927 eligible texts. |
 | JMRD (enabled and source supplement published) | [Pinned publisher](https://github.com/ku-nlp/JMRD/tree/a20b0a89b4cf6ce1db320039f6e27df10604bf4c), CC BY-SA 4.0 | Review-grounded authored dialogue only; excludes external plots/biographies, copied prose and questionnaires. Five exact problematic utterances are withheld whole. See [current admission evidence](sources.md#high-priority-additions). |
 | MASSIVE Japanese (enabled and source supplement published) | [Publisher](https://github.com/alexa/massive), CC BY 4.0 with SLURP credit | Independent publisher judgments gate human-localized Japanese requests. No English prompts are exported as translations; entities can differ. See [source policy](sources.md#massive-japanese-practical-requests). |
 | JMultiWOZ (enabled) | [Publisher](https://github.com/nu-dialogue/jmultiwoz), verified CC BY-SA 4.0 | Human role-play, preserve speaker/turn context without profiles. |
 | Multi-Party Chat / MRMP (enabled) | [Pinned publisher](https://github.com/nu-dialogue/multi-relational-multi-party-chat-corpus/tree/e6e39cb896df88781c7a2e0451226a527c5f1e2e), verified CC BY-SA 4.0 | Human conversation; only dialogue turns, exact README/LICENSE pins, no profiles/evaluations. |
 | ASDC main (enabled) | [Pinned publisher](https://github.com/megagonlabs/asdc/tree/f37d6575c73602adcb8ae3687520726793baa672), verified corpus CC BY 4.0 | 210 main human role-play dialogues; no SCUD descriptions, supplemental or vanilla material. |
-| JGLUE questions | [Publisher](https://github.com/yahoojapan/JGLUE), reported CC BY-SA 4.0 | Audit component and underlying passage rights separately. |
+| JGLUE JCommonsenseQA v1.3 (selected training questions enabled) | [Publisher](https://github.com/yahoojapan/JGLUE/tree/6f071c09316baae89c3d083a90985b4b1cb9968c), CC BY-SA 4.0 | [358 selected original Japanese questions](corpus-expansion.md). Other components require their own rights and quality checks. |
 | JaQuAD | [Publisher](https://github.com/SkelterLabsInc/JaQuAD), reported CC BY-SA 3.0 | Questions versus reused Wikipedia passages. |
 
 Except the rows explicitly marked enabled, these remain candidates. Dated

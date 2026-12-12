@@ -1,0 +1,28 @@
+schema_version: 1
+id: jcommonsenseqa-ja
+title: JGLUE JCommonsenseQA v1.3 — selected Japanese questions
+language: ja
+adapter: jcommonsenseqa
+homepage: https://github.com/yahoojapan/JGLUE
+license:
+  id: CC-BY-SA-4.0
+  url: https://creativecommons.org/licenses/by-sa/4.0/
+attribution:
+  text: >-
+    JGLUE JCommonsenseQA v1.3 by Yahoo Japan Corporation, Kawahara Lab at
+    Waseda University and contributing crowdworkers. Kentaro Kurihara,
+    Daisuke Kawahara and Tomohide Shibata (LREC 2022). Question seeds from
+    ConceptNet (https://conceptnet.io/). Manabi selected training questions,
+    removed choices and labels, normalized NFC and trimmed edge whitespace.
+    CC BY-SA 4.0.
+  url: https://github.com/yahoojapan/JGLUE/tree/6f071c09316baae89c3d083a90985b4b1cb9968c
+license_evidence:
+  - https://github.com/yahoojapan/JGLUE/blob/6f071c09316baae89c3d083a90985b4b1cb9968c/LICENSE
+  - https://github.com/yahoojapan/JGLUE/blob/6f071c09316baae89c3d083a90985b4b1cb9968c/README.md#jcommonsenseqa
+  - https://aclanthology.org/2022.lrec-1.317/
+notes:
+  - Original Japanese questions written by crowdworkers from ConceptNet seeds. No translation, accuracy or native-speaker review claim.
+  - Only selected train questions are emitted, one per work. Exclude all choices, answers, validation and test data and other benchmark components.
+acquisition:
+  revision: 6f071c09316baae89c3d083a90985b4b1cb9968c
+  version: "1.3"

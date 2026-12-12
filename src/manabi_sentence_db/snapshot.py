@@ -456,6 +456,7 @@ def create_snapshot(
     user_agent: str | None = None,
     translations: list[str] | None = None,
     article_cache: Path | None = None,
+    pinned_cache: Path | None = None,
 ) -> Path:
     """Create an immutable snapshot; unchanged repeated requests make zero HTTP calls.
 
@@ -464,6 +465,8 @@ def create_snapshot(
     """
     output = Path(output)
     adapter = source["adapter"]
+    if pinned_cache is not None and adapter not in {"ami-meeting", "jcommonsenseqa", "vfd"}:
+        raise SnapshotError("--pinned-cache applies only to AMI, JCommonsenseQA and VFD")
     if mode not in {"sample", "full"}:
         raise SnapshotError("Snapshot mode must be sample or full")
     if titles is not None and mode != "sample":
@@ -596,6 +599,17 @@ def create_snapshot(
             # rights, primary Japanese column and attribution before publication.
             for _ in iter_documents({"source": source, "files": files}, staging):
                 pass
+        elif adapter in {"ami-meeting", "jcommonsenseqa"}:
+            from .pinned import acquire_pinned
+
+            if adapter == "ami-meeting":
+                from .ami import inventory, validate_source
+            else:
+                from .jcommonsenseqa import inventory, validate_source
+            validate_source(source)
+            if mode != "full" or date or max_files or titles or translations:
+                raise SnapshotError(f"{source['id']} requires the pinned full release")
+            files = acquire_pinned(list(inventory()), staging, pinned_cache, agent, _download)
         elif adapter == "talpco":
             from .talpco import validate_source
 
@@ -644,11 +658,18 @@ def create_snapshot(
                 "alt-parallel": ("ALT-Parallel-Corpus-20191206.zip", "alt-parallel-zip"),
                 "jaquad": ("jaquad-0.1.0.zip", "jaquad-zip"),
             }[adapter]
-            files = [_download(
-                staging, filename, role, source["acquisition"]["url"], agent,
-                expected_sha256=source["acquisition"].get("sha256"),
-                expected_size=source["acquisition"].get("size"),
-            )]
+            pin = source["acquisition"]
+            if pinned_cache is not None:
+                from .pinned import acquire_pinned
+
+                entry = dict(path=filename, role=role, url=pin["url"],
+                             size=pin["size"], sha256=pin["sha256"])
+                files = acquire_pinned([entry], staging, pinned_cache, agent, _download)
+            else:
+                files = [_download(
+                    staging, filename, role, pin["url"], agent,
+                    expected_sha256=pin.get("sha256"), expected_size=pin.get("size"),
+                )]
         else:
             raise SnapshotError(f"Unsupported source adapter: {adapter}")
         manifest = {

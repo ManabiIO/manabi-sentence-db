@@ -268,7 +268,9 @@ request reports which sources failed and preserves completed snapshots.
 | `mrmp-ja` | CC BY-SA 4.0 | Pinned human multi-party chat; verifies exact publisher license/README, excludes profiles/evaluations, preserves utterance gaps |
 | `jmrd-ja` | CC BY-SA 4.0 | Authored movie conversation including first-party review grounding; excludes Wikipedia plots/bios and raw knowledge/questionnaires, preserving gaps; local raw evidence only |
 | `massive-ja` | CC BY 4.0 | Human-localized practical requests, requiring positive independent publisher reviews; translated origin labeled, with worker metadata and potentially mismatched English prompts excluded |
-| `yahoo-vfd-ja` | CC BY 4.0 | Punctuated crowdwritten spoken pairs, with omitted-turn gaps and visual-context labels; no images or non-verbal actions. Full-source publication qualification is pending. |
+| `yahoo-vfd-ja` | CC BY 4.0 | Crowdwritten spoken pairs with visual-context labels and omitted-turn gaps. Version 2 also admits single unpunctuated turns ending in selected polite forms. |
+| `ami-meeting-ja` | CC BY 4.0 | Selected professional Japanese translations of meeting speech with original English, split, meeting and turn IDs |
+| `jcommonsenseqa-ja` | CC BY-SA 4.0 | Selected standalone Japanese questions from JGLUE v1.3 training data, excluding choices and labels |
 | `asdc-main-ja` | CC BY 4.0 | Pinned human accommodation role-play; 210 main dialogue files only, verified corpus/collection evidence, no SCUD descriptions or scenarios |
 | `jmultiwoz-ja` | CC BY-SA 4.0 | Commit/hash-pinned human task dialogue turns; excludes goals, worker metadata, backend data, and model outputs |
 | `yj-captions-ja` | CC BY 4.0 | Commit/hash-pinned human original Japanese captions; independent complete-caption works, no translations or images; image rights are separate |
@@ -286,6 +288,8 @@ request reports which sources failed and preserves completed snapshots.
 | `scp-jp-shaving-ja` | CC BY-SA 3.0 | Individually reviewed psychological-horror Tale; 57 direct prose paragraphs with exact credit/revision/body pins |
 | `wikibooks-ja` | CC BY-SA 4.0 for covered text | Current-revision MediaWiki exports or selected API pages; textbook prose only |
 
+See [dialogue and question expansion](docs/corpus-expansion.md) for the
+selection criteria, offline cache layout and verification steps.
 See [source research and admission decisions](docs/sources.md) for primary
 licensing evidence, source-specific exceptions, and approximately thirty
 researched source families. The Global Voices adapter covers only articles 65906 and 65886;
