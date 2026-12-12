@@ -104,3 +104,29 @@ def test_candidate_scan_uses_only_unseen_whole_spoken_turns(tmp_path, monkeypatc
         new: [(1, "utterance"), (2, "verbal_response")],
         "明日は家でゆっくり休もうよ": [(4, "verbal_response")],
     }
+
+
+def test_blind_samples_are_disjoint_and_independent_of_packet_size(tmp_path):
+    texts = ["これを明日までに返して", "ここで仕事をしています", "明日は雨が降りそう", "家に帰ります"]
+    grouped = {t: [(n, "utterance")] for n, t in enumerate(texts, 1)}
+    prior = baseline(tmp_path, "もうすぐ出発します。")
+    runs = []
+    for size in (1, 4):
+        packets, out = tmp_path / f"queue{size}", tmp_path / f"blind{size}"
+        batch.prepare(grouped, packets, [prior], [], size)
+        counts = batch.sample(grouped, packets, out, 1)
+        assert counts["random"] == counts["risk"] == 1
+        groups = {}
+        for name in counts:
+            group = read_json(out / f"{name}-text.json")
+            assert read_json(out / f"{name}.json") == [batch.text_hash(t) for t in group]
+            groups[name] = group
+        assert len(set().union(*groups.values())) == sum(counts.values())
+        assert groups["risk"][0] in texts[:2]
+        assert set(groups["practice"]) == set(texts[2:]) - set(groups["random"])
+        runs.append(groups)
+        with pytest.raises(DataError, match="fresh"):
+            batch.sample(grouped, packets, out, 1)
+    assert runs[0] == runs[1]
+    with pytest.raises(DataError, match="positive"):
+        batch.sample(grouped, packets, tmp_path / "bad", 0)

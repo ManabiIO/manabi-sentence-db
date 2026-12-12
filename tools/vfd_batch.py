@@ -119,9 +119,7 @@ def prepare(grouped, output, baselines, skip, size):
     return report
 
 
-def compile_selection(grouped, packets, decisions, output):
-    """Recheck the release and packet bindings. Never edit the live selection."""
-    _fresh(output)
+def _available(grouped, packets):
     report = read_json(packets / "manifest.json")
     if report["archive_sha256"] != vfd.SHA256:
         raise DataError("Stale VFD review release")
@@ -139,6 +137,52 @@ def compile_selection(grouped, packets, decisions, output):
                 if t not in grouped or entry["sha256"] != text_hash(t) or text_hash(t) in available:
                     raise DataError("Unknown or stale VFD review item")
                 available[text_hash(t)] = t
+    if len(available) != report["texts"]:
+        raise DataError("Incorrect VFD packet count")
+    return available
+
+
+RISK = re.compile(
+    "写真|画像|画面|あそこ|そこに|あれ|それ|こっち|こいつ|あいつ|見える|これ|この人|あの人|あの子|ここ|あっち|裸|尻|殺|銃|死|痛|"
+    "怖|怪我|やば|お前|バカ|馬鹿|(?:[ぁ-ゖ]){17}"
+)
+DAILY = re.compile(
+    "家|駅|仕事|明日|朝|学校|宿題|遊|走|忘|宿|買|食|飲|聞|思|楽|嬉|電車|今日|傘|雨|暑|洗|料理|勉強|週末|寝|眠|帰|持|道|"
+    "待|疲|寒|遅|友達|子供|電話|時間|約束|久し|弁当|昼|夕|晩|店|風呂|靴|鞄|服|犬|猫|公園|美味|旅行|財布|車|休|誕生|迎|昨日|"
+    "映画|練習|掃除|お願い|大丈夫|予約|手伝"
+)
+
+
+def sample(grouped, packets, output, size=200):
+    """Prioritize blind reading. An alert is not a rejection or an approval."""
+    _fresh(output)
+    if type(size) is not int or size < 1:
+        raise DataError("Expected a positive sample size")
+    available = _available(grouped, packets)
+
+    def ordered(pool, seed):
+        return sorted(pool, key=lambda h: hashlib.sha256(seed + bytes.fromhex(h)).digest())
+
+    random = ordered(available, b"conversation")[:size]
+    remaining = available.keys() - set(random)
+    alerts = {h for h in remaining if RISK.search(available[h])}
+    everyday = {h for h in remaining - alerts if DAILY.search(available[h])}
+    groups = {
+        "random": random,
+        "risk": ordered(alerts, b"alerts")[:size],
+        "practice": ordered(everyday, b"practice"),
+    }
+    output.mkdir(mode=0o700)
+    for name, hashes in groups.items():
+        _save(output / f"{name}.json", hashes)
+        _save(output / f"{name}-text.json", [available[h] for h in hashes])
+    return {name: len(hashes) for name, hashes in groups.items()}
+
+
+def compile_selection(grouped, packets, decisions, output):
+    """Recheck the release and packet bindings. Never edit the live selection."""
+    _fresh(output)
+    available = _available(grouped, packets)
     chosen = set()
     for path in decisions:
         more = _hashes(path)
@@ -166,6 +210,9 @@ def main():
     prepare_parser.add_argument("--baseline", type=Path, nargs="+", required=True)
     prepare_parser.add_argument("--skip", type=Path, action="append", default=[])
     prepare_parser.add_argument("--size", type=int, default=1000)
+    sample_parser = mode.add_parser("sample")
+    sample_parser.add_argument("--packets", type=Path, required=True)
+    sample_parser.add_argument("--size", type=int, default=200, help="Random and alert caps")
     compile_parser = mode.add_parser("compile")
     compile_parser.add_argument("--packets", type=Path, required=True)
     compile_parser.add_argument("--approved", type=Path, nargs="+", required=True)
@@ -174,6 +221,8 @@ def main():
     if args.mode == "prepare":
         result = prepare(grouped, args.output, args.baseline, args.skip, args.size)
         print(f"{result['texts']} texts across {len(result['packets'])} packets")
+    elif args.mode == "sample":
+        print(sample(grouped, args.packets, args.output, args.size))
     else:
         count = compile_selection(grouped, args.packets, args.approved, args.output)
         print(f"{count} distinct approvals compiled into a draft selection")
