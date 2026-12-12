@@ -334,3 +334,40 @@ def test_paired_xml_survives_verified_snapshot_build_and_normalized_export(tmp_p
     assert [o["ordinal"] for o in occurrences] == [0, 5]
     assert len(translations) == 2
     assert all(t["generation"]["kind"] == "human" and NOTICE in t["attribution"]["text"] for t in translations)
+
+
+@pytest.mark.parametrize("ack", ["OK", "ok", " Ok "])
+def test_check_acknowledgement_preserves_japanese_and_never_falls_back_to_drafts(ack):
+    from manabi_sentence_db.build import canonical_document
+
+    data = _article([
+        ("1", "公園には大きな池がある。", "There is a large pond in the park."),
+        ("2", "池の周りには桜の木が多い。", ack),
+        ("3", "毎年、多くの人が訪れる。", "Many people visit every year."),
+    ])
+    source = {**_source(), "adapter": "kyoto-wikipedia"}
+    stats = Counter()
+    raw = article_document(data, "CLT/CLT00001.xml", _row(), source, stats)
+    assert stats["withheld:kyoto-check-acknowledgement"] == 1
+    record = canonical_document(raw, {"source": source, "source_id": source["id"],
+                                      "snapshot_id": "fixture"}, stats, set())
+    assert "kyoto-withhold-check-acknowledgements-v1" in record["transformations"]
+    first, middle, last = record["sentences"]
+    assert [first["ordinal"], middle["ordinal"], last["ordinal"]] == [0, 1, 2]
+    assert middle["text"] == "池の周りには桜の木が多い。"
+    assert middle["translations"] == []
+    assert "translation:final-checked" not in middle["tags"]
+    assert "translation:check-acknowledgement" in middle["tags"]
+    assert stats["translations"] == 2
+    assert [s["native_id"] for s in (first, middle, last)] == ["1", "2", "3"]
+    assert [s["translations"][0]["native_id"] for s in (first, last)] == ["1:check:1", "3:check:1"]
+
+
+def test_only_exact_acknowledgements_are_withheld():
+    def article(en):
+        return article_document(_article([("1", "公園には大きな池がある。", en)]),
+                                "CLT/CLT00001.xml", _row(), _source(), Counter())
+
+    assert "translation:final-checked" not in article("OK")["tags"]
+    original = "OK, there is a large pond in the park."
+    assert article(original)["sentences"][0]["translations"][0]["text"] == original

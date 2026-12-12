@@ -166,24 +166,32 @@ def article_document(data, name, row, source, stats):
         if reason:
             stats["rejected:kyoto-" + reason] += 1
             continue
+        # Some check/ver=1 fields contain only the editor's acknowledgement.
+        # Retain the source sentence without promoting a draft translation.
+        placeholder = translated.strip().casefold() == "ok"
+        if placeholder:
+            stats["withheld:kyoto-check-acknowledgement"] += 1
         sentences.append({
             "native_id": identity, "source_ordinal": ordinal, "text": text,
             "source_range": {"unit": "utterance", "start": ordinal, "end": ordinal + 1},
-            "tags": ["translation:final-checked"], "content_flags": [],
-            "translations": [{
+            "tags": ["translation:check-acknowledgement" if placeholder else "translation:final-checked"],
+            "content_flags": [],
+            "translations": [] if placeholder else [{
                 "native_id": identity + ":check:1", "language": "en", "text": translated,
                 "source_url": source["homepage"], "license": translation_rights,
                 "attribution": {"text": NOTICE, "url": source["homepage"]},
                 "generation": {"kind": "human", "agent": "NICT"}, "alignment": "human",
             }],
         })
+    checked = any(item["translations"] for item in sentences)
     return {
         "native_id": name, "language": "ja", "title": title, "url": page,
         "license": source["license"], "attribution": attribution,
         "revision": {"id": "2.01:" + dump, "url": source["acquisition"]["url"]},
         # Japanese source language does not establish original authorship language.
         "source_text_hash": digest, "authorship": "unknown", "language_origin": "unknown",
-        "content_type": "encyclopedia", "tags": ["category:" + row["Category"], "translation:final-checked"]
+        "content_type": "encyclopedia", "tags": ["category:" + row["Category"]]
+        + (["translation:final-checked"] if checked else [])
         + (["kyoto:primary-translator:" + row["Translator ID"]] if row.get("Translator ID") else [])
         + (["publisher:xml-entity-repaired"] if repaired else []), "sentences": sentences,
     }
