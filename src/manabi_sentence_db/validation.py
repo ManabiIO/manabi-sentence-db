@@ -75,6 +75,10 @@ def load_source(path: Path) -> dict:
     source = load_yaml(path)
     validate(source, "source")
     validate_license(source["license"])
+    if source["adapter"] == "conversation-initiation":
+        from .conversation_initiation import validate_source
+
+        validate_source(source)
     if source["adapter"] == "quasi-reviews":
         from .quasi_reviews import validate_source
 

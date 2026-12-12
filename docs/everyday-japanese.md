@@ -98,20 +98,39 @@ text matched. The tables overlap across releases, so the row count includes
 duplicates. This comparison covers the local releases only. Native indexing,
 live search qualification and activation remain separate.
 
-## Further open Japanese sources
-
-These are research leads. Their text is outside this batch.
+## Separate conversation supplement
 
 * [Yahoo Japan Conversation Initiation](https://github.com/yahoojapan/yj-ci-dataset/tree/5419a5be7a06ea37cb4aa99919955f9fed8dc0ae#license)
   offers crowdwritten text under CC BY 4.0. [Akasaki and Kaji](https://aclanthology.org/N19-1400/)
-  describe how it was collected. Start with the second, conversational field
-  of `tgt-sep_train.tsv`. Exclude the news summaries, social posts, quotations,
-  automatic split fragments and reactions that require the missing news story.
+  describe how it was collected. The [line list](../src/manabi_sentence_db/conversation_initiation_selection.json)
+  admits 104 independent remarks from the second field of `tgt-sep_train.tsv`.
+  The selection omits news summaries, social posts, quotations, automatic split
+  fragments and reactions that require the missing news story.
   The pinned training file has SHA-256
   `04279202647a70d276c6a6240e1d23f6d690b78e186a348c3198a05b8c6ef290`.
   After trimming trailing whitespace, only 52,990 distinct conversational
   strings remain across 90,000 rows. The reaction 大変ですね。 occurs 959
   times and 2,392 strings end in `?。`. No linked posts were retrieved.
+
+The assistant chose the examples from questions and everyday topics. The
+original punctuation stays intact, including the full stop after questions.
+Each work retains its one-based training line number and field ID. Adjacent
+training rows can never become context for one another. The separate archive
+can be imported alongside the 619-example batch above.
+
+```sh
+mise run snapshot -- --source yahoo-conversation-ja --mode full --pinned-cache "$CHAT_CACHE" --output "$OUT/chat"
+mise run build -- --snapshot "$OUT/chat/manifest.json" --format jsonl --shard-compression zstd --output "$OUT/chat-build"
+mise run verify-build -- --build "$OUT/chat-build"
+mise run export-normalized -- --build "$OUT/chat-build" --output "$OUT/chat.zip"
+mise run build-normalized-db -- --archive "$OUT/chat.zip" --output "$OUT/chat.sqlite"
+```
+
+Use the pinned README and training TSV directly in `$CHAT_CACHE`, with optional
+gzip compression. Omit the cache argument to acquire both files once.
+
+## Further open Japanese source
+
 * [Yahoo Japan Japanese Visual Genome VQA](https://github.com/yahoojapan/ja-vg-vqa/tree/9a19236618563ca9b08d9f1e5cfa8b2869714063#license)
   offers 793,664 crowdwritten Japanese question-answer pairs under CC BY 4.0.
   [Shimizu, Rong and Miyazaki](https://aclanthology.org/C18-1163/) describe

@@ -295,6 +295,7 @@ request reports which sources failed and preserves completed snapshots.
 | `scp-jp-shaving-ja` | CC BY-SA 3.0 | Individually reviewed psychological-horror Tale; 57 direct prose paragraphs with exact credit/revision/body pins |
 | `wikibooks-ja` | CC BY-SA 4.0 for covered text | Current-revision MediaWiki exports or selected API pages; textbook prose only |
 | `quasi-reviews-ja` | CC BY 4.0 | Selected human-written simulated hotel and sightseeing reviews with source positions and original splits |
+| `yahoo-conversation-ja` | CC BY 4.0 | Selected Japanese conversation starters from the second column of the training file, one independent remark per work |
 
 See [dialogue and question expansion](docs/corpus-expansion.md) for the
 selection criteria, offline cache layout and verification steps.

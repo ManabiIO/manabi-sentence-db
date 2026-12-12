@@ -200,3 +200,12 @@ The selected Japanese Wikipedia text remains under
 article title, contributor credit, permanent revision link, contributor
 history, license and extraction notice. Share adaptations under the applicable
 ShareAlike terms. No media is included.
+
+## Conversation Initiation
+
+[Yahoo Japan Conversation Initiation](https://github.com/yahoojapan/yj-ci-dataset/tree/5419a5be7a06ea37cb4aa99919955f9fed8dc0ae)
+is licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+Credit [Satoshi Akasaki and Nobuhiro Kaji (2019)](https://aclanthology.org/N19-1400/),
+Yahoo Japan Corporation and contributing crowdworkers. Preserve the line link
+and Manabi's selection and normalization notice. The export includes only
+the conversational field. The linked social posts are outside this grant.

@@ -1,0 +1,24 @@
+schema_version: 1
+id: yahoo-conversation-ja
+title: Yahoo Japan Conversation Initiation — selected standalone Japanese remarks
+language: ja
+adapter: conversation-initiation
+homepage: https://github.com/yahoojapan/yj-ci-dataset
+license:
+  id: CC-BY-4.0
+  url: https://creativecommons.org/licenses/by/4.0/
+attribution:
+  text: >-
+    Satoshi Akasaki and Nobuhiro Kaji (2019), Conversation Initiation by
+    Diverse News Contents Introduction, Yahoo Japan Corporation and
+    contributing crowdworkers. CC BY 4.0. Manabi selected the conversational
+    field only, normalized NFC and trimmed edge whitespace.
+  url: https://github.com/yahoojapan/yj-ci-dataset/tree/5419a5be7a06ea37cb4aa99919955f9fed8dc0ae
+license_evidence:
+  - https://github.com/yahoojapan/yj-ci-dataset/blob/5419a5be7a06ea37cb4aa99919955f9fed8dc0ae/README.md#license
+  - https://aclanthology.org/N19-1400/
+notes:
+  - Human-written responses to news prompts. Only the separate conversational text in column two is eligible. No news summaries, linked posts, social IDs or model predictions.
+  - One independent work per selected training line. Original punctuation is preserved. No native-speaker certification.
+acquisition:
+  revision: 5419a5be7a06ea37cb4aa99919955f9fed8dc0ae

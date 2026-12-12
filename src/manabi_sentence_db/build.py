@@ -114,6 +114,10 @@ def canonical_document(
         from .ami import TRANSFORMATION
 
         record["transformations"].append(TRANSFORMATION)
+    if manifest["source"]["adapter"] == "conversation-initiation":
+        from .conversation_initiation import TRANSFORMATION
+
+        record["transformations"].append(TRANSFORMATION)
     if manifest["source"]["adapter"] == "quasi-reviews":
         from .quasi_reviews import TRANSFORMATION
 
@@ -545,6 +549,8 @@ def build_corpus(
                     from .ami import iter_documents
                 elif source["adapter"] == "quasi-reviews":
                     from .quasi_reviews import iter_documents
+                elif source["adapter"] == "conversation-initiation":
+                    from .conversation_initiation import iter_documents
                 elif source["adapter"] == "jcommonsenseqa":
                     from .jcommonsenseqa import iter_documents
                 elif source["adapter"] == "storybook-japan":
@@ -580,6 +586,7 @@ def build_corpus(
                     )
                     if source["adapter"] in {
                         "wikimedia", "jec-basic", "talpco", "ami-meeting", "jcommonsenseqa", "quasi-reviews",
+                        "conversation-initiation",
                         "kyoto-wikipedia", "alt-parallel", "yj-captions", "globalvoices",
                         "storybook-japan", "jmrd", "massive", "vfd", "jaquad",
                     }

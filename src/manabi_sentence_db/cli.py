@@ -46,7 +46,8 @@ def parser() -> argparse.ArgumentParser:
     snapshot.add_argument("--user-agent", default=os.getenv("SENTENCE_DB_USER_AGENT"))
     snapshot.add_argument(
         "--pinned-cache", type=Path,
-        help="Use local pinned AMI, JCommonsenseQA, Quasi Reviews or VFD files only (optional .gz suffix)",
+        help="Use local pinned AMI, JCommonsenseQA, Conversation Initiation, Quasi Reviews "
+             "or VFD files only (optional .gz suffix)",
     )
     snapshot.add_argument(
         "--article-cache", type=Path,
