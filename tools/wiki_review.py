@@ -1,0 +1,130 @@
+"""Reproducibly sample distinct Japanese texts and route separate anomaly reviews."""
+
+import hashlib
+import re
+from heapq import heappush, heappushpop
+
+# These are reasons to read an example in context, never automatic corrections.
+RULES = {
+    "list": re.compile(
+        r"次の(?:通り|とおり|よう|[一二三四五六七八九十]|各)|次に挙げ|次のもの|左記|右記|下表|次表|下図|後掲|次節|一覧を参照|を参照のこと|に示す通り"
+    ),
+    "markup": re.compile(
+        r"\{\{|\}\}|\[\[|\]\]|&(?:nbsp|amp|lt|gt);|https?://|<[^>]{1,30}>|[◆■※→↑]|(?:脚注|出典|要出典|画像提供|リンク切れ)"
+    ),
+    "boundary": re.compile(
+        r"^(?:[、，。．・：）】〕]|を[、。]|[はがでにと]、|[はをが](?:含|除|指|示|いう|言う))|(?:[、，：・]|であり|であって|については|に関しては|により|によって|を含むが|であるが|[をはがのとへ])。$"
+    ),
+    "repetition": re.compile(
+        r"(?:をを|にはには|によるによる|であるである|としてとして|によってによって|されているされている|ているている|はは、|、、|[。、]。)"
+    ),
+    "missing_subject": re.compile(
+        r"^(?:日本語で(?:は|も)|日本では|英語では|一般には|現地では|中国語では|別名|略して|和名は|名称は|名前は|日本名は|正式には).{0,35}(?:と呼ばれ|と称さ|とも呼|ともい|といわれ|と訳|と表記|と書|という。|とされる。|とも言|と呼ぶ。)"
+    ),
+    "reference": re.compile(
+        r"同日|同月|両国|両校|同店|同所|同島|同村|同町|同館|翌日|同時期|上述|その後|これら|当該|同作品|先ほど|かかる事情|このため|これにより|前項|同様の理由|後者|前者"
+    ),
+}
+
+
+def suspicion(text):
+    for reason, pattern in RULES.items():
+        if pattern.search(text):
+            return reason
+    if any(
+        text.count(left) != text.count(right)
+        for left, right in ("（）", "()", "【】", "［］", "[]")
+    ):
+        return "unbalanced"
+    return None
+
+
+def priority(seed, digest):
+    return hashlib.sha256(seed.encode() + b"\0" + digest).digest()
+
+
+class Sample:
+    """Bottom-k with stable text priorities. Caller supplies a distinct text stream."""
+
+    def __init__(self, seed, size):
+        if size < 1:
+            raise ValueError("Positive sample size required")
+        self.seed = seed
+        self.size = size
+        self.heap = []
+
+    def add(self, digest, row):
+        score = -int.from_bytes(priority(self.seed, digest), "big")
+        item = (score, digest, row)
+        if len(self.heap) < self.size:
+            heappush(self.heap, item)
+        elif score > self.heap[0][0]:
+            heappushpop(self.heap, item)
+
+    def rows(self):
+        return [item[2] for item in sorted(self.heap, reverse=True)]
+
+
+def sample_review(rows, *, seed, random_size, per_reason):
+    """Sample once per text. Resolve overlaps in favor of the random arm."""
+    random = Sample(seed + "-random-v1", random_size)
+    targeted = {key: Sample(seed + "-risk-v1", per_reason) for key in (*RULES, "unbalanced")}
+    seen = set()
+    for row in rows:
+        digest = hashlib.sha256(row["text"].encode()).digest()
+        if digest.hex() != row["text_sha256"]:
+            raise ValueError("Review text hash mismatch")
+        if digest in seen:
+            continue
+        seen.add(digest)
+        random.add(digest, row)
+        if not row.get("content_flags"):
+            reason = suspicion(row["text"])
+            if reason:
+                targeted[reason].add(digest, row)
+    sample = random.rows()
+    used = {row["text_sha256"] for row in sample}
+    alerts = [
+        dict(row, reason=reason)
+        for reason in sorted(targeted)
+        for row in targeted[reason].rows()
+        if row["text_sha256"] not in used
+    ]
+    return sample, alerts
+
+
+def main():
+    import argparse
+    from pathlib import Path
+
+    import zstandard
+
+    from manabi_sentence_db.serialization import canonical_json, parse_json
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("queue", type=Path, help="Zstandard JSONL from wiki_reading.py")
+    parser.add_argument("--seed", required=True)
+    parser.add_argument("--random-size", type=int, default=500)
+    parser.add_argument("--per-reason", type=int, default=150)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    output = args.output.absolute()
+    if output.resolve() != output or output.is_symlink() or output.exists():
+        parser.error("Use a fresh directory outside symlinks")
+    with zstandard.open(args.queue, "rt", encoding="utf-8") as f:
+        sample, alerts = sample_review(
+            (parse_json(line) for line in f),
+            seed=args.seed,
+            random_size=args.random_size,
+            per_reason=args.per_reason,
+        )
+    output.mkdir()
+    for name, rows in (("random", sample), ("alerts", alerts)):
+        for suffix, data in (("", rows), ("-text", [row["text"] for row in rows])):
+            with (output / f"{name}{suffix}.json").open("xb") as dest:
+                dest.write(canonical_json(data) + b"\n")
+        print(name, len(rows))
+
+
+if __name__ == "__main__":
+    main()
