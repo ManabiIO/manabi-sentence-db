@@ -32,13 +32,29 @@ The independent overlap pass matched the merge. SHA-256 of the sorted
 
 Sort new digests by SHA-256 of ASCII first followed by the binary digest.
 Set aside 300 random texts. The remaining risk screen found 21,428 alerts,
-of which the first 300 were sampled. Read the first 12 of each sample and
-every other text up to 27 characters (61 random and 58 alerts in total).
-The 481 remaining samples have no individual decision in this pass.
-Repeated stops, missing lists, unintroduced subjects, employment dates,
-cross-references and incomplete equations recur. The sentence about plum
-varieties at random index 247 is a promising example for later source review.
+of which the first 300 were sampled. All 600 were read individually,
+including the final 239 random texts and 242 alerts. Repeated stops,
+missing lists, unintroduced subjects, employment dates, cross-references
+and incomplete equations recur. For example, random index 86 repeats
+まで and alerts 175 and 198 contain doubled sentence stops. Random indices
+11 and 247 passed the second review. No alert from this file was selected.
 
 The independent reading queue contains 35,625 candidates across four tiers
 (29,912, 2,152, 2,949 and 612). Its ranking is for prioritizing review.
 Do not infer standalone approval or automatic release from these counts.
+
+## Reading selections
+
+Read the first 1,100 ranked entries in this file. Recheck shortlisted
+sentences against article titles and reject passages that generalize a
+local fact or depend on a missing subject. The [first selection](../sources/wikipedia-everyday-first-20261201.json)
+contains 65 ranked examples and two random examples from 59 pages.
+The [middle selection](../sources/wikipedia-everyday-middle-20261201.json)
+contains 16 ranked examples, two random examples and one alert from
+18 pages of the [middle file](wikipedia-middle.md).
+
+Together these add 86 distinct examples to the [earlier collection](wikipedia-ice.md)
+for a total of 3,562 from 3,183 page IDs. None reached 0.55 character
+bigram Dice overlap against earlier selections or another new example.
+These texts already count in the research union. Use the matching partial
+snapshot for each selection and keep normalized review state unreviewed.
