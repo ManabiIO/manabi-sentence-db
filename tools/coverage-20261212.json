@@ -837,15 +837,15 @@
       }
     },
     {
-      "path": "kyoto/kyoto.zip",
-      "bytes": 124956348,
-      "sha256": "f57ac6fce990d3cfa38cadc1946afa974db12e3f93a680c1c4824a7a6d0ebc49",
-      "build_id": "build_39c12a1893446aa5e27ca148fec50508",
+      "path": "checked-kyoto/kyoto.zip",
+      "bytes": 124948825,
+      "sha256": "0329b2d3ab8cee8e4b98d872fb69492b692fda8d013305feed874c3589870ebe",
+      "build_id": "build_3bf331929b1c46fd478ab7db149910b7",
       "counts": {
         "occurrences": 287797,
         "references": 0,
         "sentences": 282225,
-        "translations": 287797,
+        "translations": 287753,
         "works": 14094
       }
     }

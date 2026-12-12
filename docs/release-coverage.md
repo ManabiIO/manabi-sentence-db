@@ -28,8 +28,8 @@ First credit depends on input order. The following figures use the order in
 | JaQuAD v18 | 86,483 |
 | Rebuilt Kyoto v2.01 | 226,854 |
 
-The archives total 939,625,923 bytes. Counts before cross-archive deduplication
-are 651,563 works, 3,506,653 sentence rows, 3,789,637 occurrences and 313,331
+The archives total 939,618,400 bytes. Counts before cross-archive deduplication
+are 651,563 works, 3,506,653 sentence rows, 3,789,637 occurrences and 313,287
 translations. There were 14,289 occurrences with content flags. Independent
 source occurrences and translations remain in their original archives.
 Never reconstruct a work by joining identities from different snapshots.
@@ -38,7 +38,7 @@ Never reconstruct a work by joining identities from different snapshots.
 
 The November Kyoto archive contained 56,413 links across omitted ordinals.
 It also asserted Japanese origin without adequate evidence. It is excluded.
-The replacement was built from NICT Kyoto 2.01, snapshot
+The first replacement was built from NICT Kyoto 2.01, snapshot
 `6e74f45e77d65f4904e77cf1206e74780f3dbdbbe573998ae59ab128eefc9c3b`,
 source SHA-256 `456172bdd1d7a32dbe68ae3e55e0a6de25a4f40582636fd7712a5404319a10e5`,
 with clean corpus revision `bea149d390c9be706602c399941b7879ffa46eaa`.
@@ -47,6 +47,16 @@ and ordinal, all 287,797 retained occurrence IDs and both text digests agreed.
 Current extraction rules omitted 404 old units. The replacement adds no units,
 records unknown language origin and has 217,249 adjacent links. All pairs
 remain unreviewed in the source data.
+
+A second pass checked the XML after a model reviewed 140 possible date
+omissions. The publisher used “OK” as a check acknowledgement in 44 retained
+records. Revision `3396d0b8b6bb6833a2ab4745931b31b78e8475c0` withholds those
+links without using drafts. The inventory pins this second build. All
+287,797 occurrence identities, Japanese texts, source ordinals and context
+links matched the first replacement. All 287,753 remaining translation rows
+matched exactly. The normalized Japanese table member has the same SHA-256,
+so both builds produce the same research union. Five of the acknowledgements
+had been routed by the year-omission hint. None matched a keyed hold.
 
 Across all 65 archives there were 2,190,126 reciprocal adjacent links and
 947,948 gaps between retained ordinals. Checks cover the recorded ordinals.
@@ -90,11 +100,11 @@ source and text hash and 137 English links by source and both hashes. A pair
 hold cannot affect another rendering or the Japanese text in isolation.
 These holds guide offline review and are independent of serving policy.
 
-The full screen emitted 20,590 occurrence alerts and 2,910 English link
+The full screen emitted 20,590 occurrence alerts and 2,905 English link
 alerts, including all 481 holds. Of the holds, 222 Japanese and 52 English
-also matched a heuristic. The 308,598 English links screened exclude 4,733
+also matched a heuristic. The 308,554 English links screened exclude 4,733
 non-English translations. The date-specific hints routed 49 year discrepancies
-and 412 possible omissions. No automatic correction, approval or deletion was
+and 407 possible omissions. No automatic correction, approval or deletion was
 applied. A missing alert offers no assurance of quality.
 
 ## Replay
@@ -103,7 +113,7 @@ Use Python 3.12 or newer with the project dependencies and a fresh local
 output path. Acquire the five tagged releases from this repository and lay
 out their exact assets relative to the input root as listed in the inventory.
 The two further inputs are local normalized artifacts under
-`jaquad-v18/refined-v18.normalized.zip` and `kyoto/kyoto.zip`. The previous
+`jaquad-v18/refined-v18.normalized.zip` and `checked-kyoto/kyoto.zip`. The previous
 binary index and these two artifacts must be supplied separately. Use the
 normal shared producer lease and check free space for one temporary compiled
 archive plus the output. The merge also holds distinct incoming keys in memory.
