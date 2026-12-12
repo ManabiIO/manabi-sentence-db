@@ -130,3 +130,23 @@ def test_additional_list_prompts(review, text):
     assert review.suspicion(text, version=2) is None
     assert review.suspicion(text, version=3) == "list"
     assert review.suspicion("小学生以下の表彰者も多い。", version=3) is None
+
+
+@pytest.mark.parametrize(
+    "text,reason",
+    [
+        ("面積は次の式で表される。", "list"),
+        ("違いを以下に記す。", "list"),
+        ("別の項目も参照のこと。", "list"),
+        ("⇒開場時刻は午後六時である。", "markup"),
+        ("（３）公園にある小さな池。", "markup"),
+        ("(2)南側の入口。", "markup"),
+        ("（2025）年の出来事。", None),
+        ("次の駅で降りる。", None),
+        ("水温は十度以下に保たれる。", None),
+    ],
+)
+def test_formula_and_enumeration_alerts(review, text, reason):
+    previous = "nominal" if text.endswith("参照のこと。") else None
+    assert review.suspicion(text, version=3) == previous
+    assert review.suspicion(text, version=4) == reason

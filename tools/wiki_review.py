@@ -49,16 +49,27 @@ MORE_LISTS = re.compile(
     r"以下の(?:[表図](?=[をのにでがは、。])|人物)|つぎの(?:ように|とおり)|次の順序で|各項目を参照"
 )
 
+POINTER = re.compile(
+    r"次の(?:式で|様な|河川が|数式|方程式)|以下に(?:記す|示す|述べる|掲げる)"
+    r"|(?:も|を)参照の事。$|参照のこと。$"
+)
+LIST_MARKER = re.compile(r"^(?:⇒|[（(][0-9０-９]{1,3}[）)])")
+
 
 def suspicion(text, *, version=1):
-    if version not in (1, 2, 3):
+    if version not in (1, 2, 3, 4):
         raise ValueError("Unknown review version")
-    if version == 3 and MORE_LISTS.search(text):
+    if version == 4:
+        if LIST_MARKER.search(text):
+            return "markup"
+        if POINTER.search(text):
+            return "list"
+    if version >= 3 and MORE_LISTS.search(text):
         return "list"
     if version >= 2:
         for reason, pattern in FOLLOW_UP.items():
             candidate = text
-            if version == 3 and reason == "list" and "以下のもの" in text:
+            if version >= 3 and reason == "list" and "以下のもの" in text:
                 candidate = LIMIT.sub(" ", text)
             if pattern.search(candidate):
                 return reason
@@ -180,7 +191,7 @@ def main():
     parser.add_argument(
         "--version",
         type=int,
-        choices=(1, 2, 3),
+        choices=(1, 2, 3, 4),
         default=1,
         help="Anomaly rules only. Random priorities stay fixed.",
     )
