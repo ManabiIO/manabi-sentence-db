@@ -68,6 +68,36 @@ mise run export-normalized -- --build "$OUT/build" --output "$OUT/everyday-japan
 mise run build-normalized-db -- --archive "$OUT/everyday-japanese.zip" --output "$OUT/everyday-japanese.sqlite"
 ```
 
+## Verified import
+
+Clean revision `6084a1f965cbe12abf3058e86bfe1d35bd7998a7` produced
+`build_e7e550577d8306b19aa1d1766a29ec6f`. The build verified the cached
+Wikipedia dump and the Quasi Japanese Reviews snapshot
+`7b3d7c77549d04f0be857bbb94a020cc914581e10806d2d70c5fb97adeeb4782`.
+The final scan considered 1,520,837 Wikimedia pages. It selected only
+the 51 pinned pages.
+
+| Source | Works | Occurrences | Linked adjacent pairs |
+| --- | ---: | ---: | ---: |
+| Japanese Wikipedia | 51 | 91 | 1 |
+| Simulated hotel and sightseeing reviews | 363 | 528 | 34 |
+| Total | 414 | 619 | 35 |
+
+The 175,795-byte normalized ZIP has SHA-256
+`f0f989c93c17934e2df1615fedf1933486afe21f1043b5061b8811c15f6d9dbc`.
+All 619 exact texts are distinct. Each exported occurrence matched the
+selected text, source location and credit. None carried content flags.
+No context link crossed an omission. The SQLite integrity and foreign key
+checks passed and all work, occurrence and sentence fields matched the ZIP.
+
+We compared exact NFC UTF-8 text hashes with 47 retained October and November
+normalized ZIPs and the December dialogue and questions archive. Each
+`sentences.jsonl` member matched its manifest digest and row count.
+Deduplicating identical tables left 37 tables with 6,620,512 rows. No selected
+text matched. The tables overlap across releases, so the row count includes
+duplicates. This comparison covers the local releases only. Native indexing,
+live search qualification and activation remain separate.
+
 ## Further open Japanese sources
 
 These are research leads. Their text is outside this batch.
@@ -77,6 +107,11 @@ These are research leads. Their text is outside this batch.
   describe how it was collected. Start with the second, conversational field
   of `tgt-sep_train.tsv`. Exclude the news summaries, social posts, quotations,
   automatic split fragments and reactions that require the missing news story.
+  The pinned training file has SHA-256
+  `04279202647a70d276c6a6240e1d23f6d690b78e186a348c3198a05b8c6ef290`.
+  After trimming trailing whitespace, only 52,990 distinct conversational
+  strings remain across 90,000 rows. The reaction 大変ですね。 occurs 959
+  times and 2,392 strings end in `?。`. No linked posts were retrieved.
 * [Yahoo Japan Japanese Visual Genome VQA](https://github.com/yahoojapan/ja-vg-vqa/tree/9a19236618563ca9b08d9f1e5cfa8b2869714063#license)
   offers 793,664 crowdwritten Japanese question-answer pairs under CC BY 4.0.
   [Shimizu, Rong and Miyazaki](https://aclanthology.org/C18-1163/) describe
