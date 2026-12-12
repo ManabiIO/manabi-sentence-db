@@ -73,6 +73,7 @@ def test_references_to_missing_material(reading):
         "試験不安は、次の要素からなる。",
         "調査結果は次の表にまとめた。",
         "ケーキは次の順序で包まれる。",
+        "上に挙げた料理は、独特のアルゼンチンのニュアンスを発展させた。",
         "次の等式が成り立つことを確認できる。",
         "もう一つの重要な相違点は、次の問いに関わる。",
         "本記事では両方を併記している。",
@@ -140,3 +141,9 @@ def test_only_first_eligible_occurrence(reading):
     assert not list(reading.candidates([dict(doc, tags=["category:テレビ番組"])], set(), tokens))
     with pytest.raises(DataError):
         list(reading.candidates([dict(doc, language="en")], set(), tokens))
+
+
+def test_doubled_okurigana_in_food_examples(reading):
+    assert reading.rank("ソーセージは手掴かみでソースを付けて食べる。", "例", tokens) == 0
+    for form in ("手掴み", "手づかみ"):
+        assert reading.rank(f"ソーセージは{form}でソースを付けて食べる。", "例", tokens) > 0

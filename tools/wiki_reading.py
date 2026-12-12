@@ -29,7 +29,7 @@ HARM = re.compile(
     r"手術|症状|診断|有害|発症|副作用|アレルギー|致命|犯人|被害者|傷害"
 )
 CONTEXT = re.compile(
-    r"本記事では|後ほど説明|次の(?:表|もの|要素|者|論点|問題|類型|順序|等式|問い)(?:が|を|から|は|に|で)|"
+    r"^(?:上|前)に(?:挙げた|述べた|示した)|本記事では|後ほど説明|次の(?:表|もの|要素|者|論点|問題|類型|順序|等式|問い)(?:が|を|から|は|に|で)|"
     r"この|こうした|こういった|これ|その|それ|あの|あれ|ここ|そこ|あそこ|こちら|"
     r"上述|上記|下記|以下|後述|前述|先述|前者|後者|両者|同地|同国|同県|同市|同駅|"
     r"同年|翌年|同社|同校|当時|当初|現在も|彼女|彼ら|彼[はがをにとも]|自ら|"
@@ -66,7 +66,7 @@ BROKEN_END = re.compile(
 def rank(text, title, tagger):
     if not FORM.fullmatch(text) or text.count("、") > 2 or "、、" in text:
         return 0
-    if BROKEN_END.search(text) or HARM.search(text) or CONTEXT.search(text) or START.match(text):
+    if "手掴かみ" in text or BROKEN_END.search(text) or HARM.search(text) or CONTEXT.search(text) or START.match(text):
         return 0
     kana = len(HIRAGANA.findall(text)) / len(text)
     if kana < 0.29 or not re.match(r"^[^、]{1,20}[はが]", text):
