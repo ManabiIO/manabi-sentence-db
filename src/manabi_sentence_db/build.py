@@ -114,6 +114,10 @@ def canonical_document(
         from .ami import TRANSFORMATION
 
         record["transformations"].append(TRANSFORMATION)
+    if manifest["source"]["adapter"] == "quasi-reviews":
+        from .quasi_reviews import TRANSFORMATION
+
+        record["transformations"].append(TRANSFORMATION)
     if manifest["source"]["adapter"] == "jcommonsenseqa":
         from .jcommonsenseqa import TRANSFORMATION
 
@@ -539,6 +543,8 @@ def build_corpus(
                     from .talpco import iter_documents
                 elif source["adapter"] == "ami-meeting":
                     from .ami import iter_documents
+                elif source["adapter"] == "quasi-reviews":
+                    from .quasi_reviews import iter_documents
                 elif source["adapter"] == "jcommonsenseqa":
                     from .jcommonsenseqa import iter_documents
                 elif source["adapter"] == "storybook-japan":
@@ -562,6 +568,8 @@ def build_corpus(
                 )
                 writers.append(writer)
                 source_stats: Counter = Counter()
+                examples = (selection.get("examples") if selection
+                            and selection["source_id"] == source_id else None)
                 notify(f"{source_id}: processing cached snapshot")
                 documents = (
                     iter_documents(
@@ -571,7 +579,7 @@ def build_corpus(
                         **({"progress": progress} if source["adapter"] == "wikimedia" else {}),
                     )
                     if source["adapter"] in {
-                        "wikimedia", "jec-basic", "talpco", "ami-meeting", "jcommonsenseqa",
+                        "wikimedia", "jec-basic", "talpco", "ami-meeting", "jcommonsenseqa", "quasi-reviews",
                         "kyoto-wikipedia", "alt-parallel", "yj-captions", "globalvoices",
                         "storybook-japan", "jmrd", "massive", "vfd", "jaquad",
                     }
@@ -589,6 +597,10 @@ def build_corpus(
                     record = canonical_document(raw, manifest, source_stats, excluded_flags)
                     if record is None:
                         continue
+                    if examples is not None:
+                        from .document_selection import select_examples
+
+                        select_examples(record, examples[record["native_id"]], source_stats)
                     for license_value in [
                         record["license"],
                         *[
@@ -636,6 +648,8 @@ def build_corpus(
                     if source_stats["documents"] % 500 == 0:
                         notify(f"{source_id}: wrote {source_stats['documents']} documents; "
                                f"{source_stats['sentences']} sentences")
+                if examples is not None and source_stats["documents"] != len(examples):
+                    raise DataError("Not all selected Wikimedia pages yielded exact examples")
                 writer.close()
                 notify(f"{source_id}: finished {source_stats['documents']} documents; "
                        f"{source_stats['sentences']} sentences")
@@ -1074,6 +1088,7 @@ def iter_records(build: Path, catalog: dict, source_id: str | None = None):
     snapshots = {item["source_id"]: item["snapshot_id"] for item in catalog["snapshots"]}
     selection = catalog["options"].get("document_selection")
     selected_ids = frozenset(selection["page_ids"]) if selection else None
+    remaining_examples = dict(selection.get("examples", {})) if selection else {}
     licensed = {
         value["id"]: value
         for value in read_json(safe_relative(build, catalog["licenses"]["path"]))["licenses"]
@@ -1128,6 +1143,12 @@ def iter_records(build: Path, catalog: dict, source_id: str | None = None):
                         if (selection and record["source_id"] == selection["source_id"]
                                 and record["native_id"] not in selected_ids):
                             raise DataError("Document is outside the selected Wikimedia pages")
+                        if (selection and "examples" in selection
+                                and record["source_id"] == selection["source_id"]):
+                            from .document_selection import check_examples
+
+                            check_examples(record, selection["examples"][record["native_id"]])
+                            remaining_examples.pop(record["native_id"], None)
                         if (
                             record["source_id"] != entry["source_id"]
                             or record["language"] != entry["language"]
@@ -1198,6 +1219,8 @@ def iter_records(build: Path, catalog: dict, source_id: str | None = None):
                         raise DataError("Shard record/sentence counts disagree with catalog")
                 if next(rows, None) is not None:
                     raise DataError("Document index contains extra entries")
+                if remaining_examples and source_id in {None, selection["source_id"]}:
+                    raise DataError("Missing selected Wikimedia examples in canonical records")
         finally:
             ledger.close()
 

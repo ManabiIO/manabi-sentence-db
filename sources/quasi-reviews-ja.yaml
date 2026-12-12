@@ -1,0 +1,24 @@
+schema_version: 1
+id: quasi-reviews-ja
+title: Quasi Japanese Reviews — selected hotel and sightseeing sentences
+language: ja
+adapter: quasi-reviews
+homepage: https://github.com/megagonlabs/quasi_japanese_reviews
+license:
+  id: CC-BY-4.0
+  url: https://creativecommons.org/licenses/by/4.0/
+attribution:
+  text: >-
+    Yuta Hayashibe (2023), Quasi Japanese Reviews, Megagon Labs and contributing
+    crowdworkers. CC BY 4.0. Manabi selected sentences from simulated reviews,
+    normalized NFC and trimmed edge whitespace.
+  url: https://github.com/megagonlabs/quasi_japanese_reviews/tree/2a69131592b85d30b33ebb99860b101e9f3c8d27
+license_evidence:
+  - https://github.com/megagonlabs/quasi_japanese_reviews/blob/2a69131592b85d30b33ebb99860b101e9f3c8d27/LICENSE.txt
+  - https://github.com/megagonlabs/quasi_japanese_reviews/blob/2a69131592b85d30b33ebb99860b101e9f3c8d27/README.md
+notes:
+  - Human-written simulations. Do not present these as verified experiences or endorsements.
+  - Only original VanillaUtterance units are eligible. No derived annotations or rewritten Japanese.
+  - Preserve the upstream document spelling, split and zero-based positions. Assistant selection carries no native-speaker review claim.
+acquisition:
+  revision: 2a69131592b85d30b33ebb99860b101e9f3c8d27

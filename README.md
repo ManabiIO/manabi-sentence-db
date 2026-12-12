@@ -148,6 +148,13 @@ absent from the snapshot fail the build. Present pages with no eligible prose
 may produce no documents; an entirely empty build fails. Selection avoids parsing
 unselected wikitext but still streams the compressed XML snapshot.
 
+For a stricter selection, [version 2](sources/wikipedia-everyday-20261001.json)
+adds an `examples` object keyed by page ID. Each entry pins a `revision_id` and a
+`sentences` array of `[source ordinal, SHA-256 of canonical UTF-8 text]` pairs.
+Selection runs after the usual rights and quality filters and occurrence ID
+assignment. A missing or changed example fails the build. Omitted sentences
+keep their positions as gaps in the context links.
+
 To generate a mixed topic sample from a cached Japanese Wikimedia snapshot:
 
 ```sh
@@ -287,9 +294,12 @@ request reports which sources failed and preserves completed snapshots.
 | `scp-jp-duck-merchant-ja`, `scp-jp-id-photo-ja`, `scp-jp-fixed-point-ja` | CC BY-SA 3.0 | Three additional individually reviewed contemporary Tales; direct prose only, exact credit/revision/body pins |
 | `scp-jp-shaving-ja` | CC BY-SA 3.0 | Individually reviewed psychological-horror Tale; 57 direct prose paragraphs with exact credit/revision/body pins |
 | `wikibooks-ja` | CC BY-SA 4.0 for covered text | Current-revision MediaWiki exports or selected API pages; textbook prose only |
+| `quasi-reviews-ja` | CC BY 4.0 | Selected human-written simulated hotel and sightseeing reviews with source positions and original splits |
 
 See [dialogue and question expansion](docs/corpus-expansion.md) for the
 selection criteria, offline cache layout and verification steps.
+See [everyday Japanese](docs/everyday-japanese.md) for the separate Wikipedia
+and travel review selection, reproduction steps and additional open sources.
 See [source research and admission decisions](docs/sources.md) for primary
 licensing evidence, source-specific exceptions, and approximately thirty
 researched source families. The Global Voices adapter covers only articles 65906 and 65886;

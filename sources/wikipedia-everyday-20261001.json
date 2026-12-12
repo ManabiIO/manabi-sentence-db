@@ -1,0 +1,679 @@
+{
+  "schema_version": 2,
+  "source_id": "wikipedia-ja",
+  "snapshot_id": "568d86489a4548dd848d6e703bb14e3948d612d79e6b5bbaf65512a1c7f721c0",
+  "page_ids": [
+    "1165",
+    "1396",
+    "1741",
+    "1749",
+    "2316",
+    "3063",
+    "3342",
+    "5454",
+    "5525",
+    "7429",
+    "8858",
+    "10107",
+    "11736",
+    "14142",
+    "15824",
+    "15825",
+    "15826",
+    "15830",
+    "16194",
+    "18467",
+    "18498",
+    "18602",
+    "18705",
+    "19196",
+    "19589",
+    "20944",
+    "21970",
+    "22098",
+    "22496",
+    "23781",
+    "24323",
+    "25030",
+    "25384",
+    "25635",
+    "26278",
+    "26577",
+    "26833",
+    "27271",
+    "27602",
+    "28317",
+    "29636",
+    "32675",
+    "34081",
+    "38580",
+    "42860",
+    "50811",
+    "54146",
+    "61393",
+    "80952",
+    "97040",
+    "110497"
+  ],
+  "examples": {
+    "1165": {
+      "revision_id": "110728627",
+      "sentences": [
+        [
+          203,
+          "18cab0e6775987216618bff83a0c011edb053aca13b03641faa1bc90a0c08722"
+        ],
+        [
+          382,
+          "cb2bea9f9c4d02d45b77c549cfe453aa42f0f76aa2c0d40a7cc922f5503fa0c5"
+        ]
+      ]
+    },
+    "1396": {
+      "revision_id": "111039869",
+      "sentences": [
+        [
+          26,
+          "fcd006963ef1c3273e4d9bb4847836fd0e51434da0841949b6756dd4c8ce1a39"
+        ],
+        [
+          128,
+          "045d5dd8f9e51f478f923755413c615276f81ccfbb10b55ad9176985bf290a63"
+        ]
+      ]
+    },
+    "1741": {
+      "revision_id": "110921329",
+      "sentences": [
+        [
+          122,
+          "456a998b9edc4ad20370b0470ec5e5d91d33376a236d49733dc0eadf000f3c49"
+        ]
+      ]
+    },
+    "1749": {
+      "revision_id": "107402409",
+      "sentences": [
+        [
+          18,
+          "4e5f6c42a254ecf7047f4c71819cc0f66e85c5c6bfb573961202084322b52f2d"
+        ],
+        [
+          31,
+          "7d8d2931b3c34b4143798e3f326b0f52f399b466a7ca0121d52d1b41b52de966"
+        ],
+        [
+          161,
+          "35c9b32b29e97a415d2b62eee9f32001f6b0710786c831875f2332e124dd3801"
+        ]
+      ]
+    },
+    "2316": {
+      "revision_id": "111070341",
+      "sentences": [
+        [
+          228,
+          "5cd43d500b590a4f37a72f0f46e0425c421fc2b35cc31ec5cd92eac9249dacd9"
+        ],
+        [
+          251,
+          "483c4c3a04193b129bc16216df30932ac15252e0ecce0c0a967c0c505f666022"
+        ]
+      ]
+    },
+    "3063": {
+      "revision_id": "111042682",
+      "sentences": [
+        [
+          222,
+          "8a7dc61198f20f6e0887d8da18d9e541288e318dc71d6c3c79d1077c901b9308"
+        ]
+      ]
+    },
+    "3342": {
+      "revision_id": "108597156",
+      "sentences": [
+        [
+          111,
+          "605a27fa450fe05ea263b48f8987b4535b45b3e5929ae9e0d1fec1c7f69b3796"
+        ],
+        [
+          125,
+          "c07d4028cb074c4d8d09c426817941e39d3adbc4660129cc68893cd36c1952c3"
+        ],
+        [
+          154,
+          "b533a29e22a086f2efa876df3cdec474bac09ae4e4310e756bd847bd39c7a104"
+        ]
+      ]
+    },
+    "5454": {
+      "revision_id": "111209627",
+      "sentences": [
+        [
+          20,
+          "50f5c4d6e862ee8aae5f651cc9762084c4fcfacef6bfda6084456e067b01ffb0"
+        ]
+      ]
+    },
+    "5525": {
+      "revision_id": "110703074",
+      "sentences": [
+        [
+          111,
+          "27a92cd23328bdf46d47b40ad2236160118722f894557b77a5c5a7c8bf769971"
+        ]
+      ]
+    },
+    "7429": {
+      "revision_id": "111008897",
+      "sentences": [
+        [
+          128,
+          "0e10070f3a4a5eeb134808f1c24415fe9d86171f8249c9ce578f3314799d89e4"
+        ]
+      ]
+    },
+    "8858": {
+      "revision_id": "110232418",
+      "sentences": [
+        [
+          161,
+          "316ea53a8510860c1ff6fb53022e43b690a7db96db3d48f524642f0668b78ea6"
+        ]
+      ]
+    },
+    "10107": {
+      "revision_id": "110412074",
+      "sentences": [
+        [
+          162,
+          "e52242f57cdd1ad75d1c28e7fc1f849d75e463f7c918fd4658940d2ec17cd5b0"
+        ]
+      ]
+    },
+    "11736": {
+      "revision_id": "110240118",
+      "sentences": [
+        [
+          93,
+          "6530592446c93e738d929ad1b6bbbbe2ed75733a1ea5e26f9a85af2427824760"
+        ],
+        [
+          147,
+          "d4b23f3ef208b9bf8708fd014b57637f9d69fd03ab5329487a609051a5b9fd5e"
+        ]
+      ]
+    },
+    "14142": {
+      "revision_id": "111117805",
+      "sentences": [
+        [
+          178,
+          "942055314e18c34286a19ced46e590f3a02296a96b19077a8b8cf0e08d8f719c"
+        ]
+      ]
+    },
+    "15824": {
+      "revision_id": "109970950",
+      "sentences": [
+        [
+          85,
+          "66460cc2a8f7cc1e2f38d358ee24889e67f27bbb7dc77684db6181bd99d8e907"
+        ]
+      ]
+    },
+    "15825": {
+      "revision_id": "110831137",
+      "sentences": [
+        [
+          137,
+          "0ee699d2a36a47662926ab67b98d26087361396eb69a6e414687dff7a1778db4"
+        ]
+      ]
+    },
+    "15826": {
+      "revision_id": "111207720",
+      "sentences": [
+        [
+          36,
+          "ea3d785512140c75d5690fb82193d1fbd10bf4b0cca525dcde389d0ab4f1cb8b"
+        ],
+        [
+          40,
+          "af31e0951fee3053bfd0139982b593b7902976dfd7a5db753f45c1f1c525478e"
+        ],
+        [
+          71,
+          "61ff63449ff3b7428cd4ff925667bc99170143b5cb3b682be4c0f2d077087705"
+        ],
+        [
+          95,
+          "80be7547b2d9fb355b573530cd592a0e4274fab7f1233e2ddbae45c292bda68d"
+        ]
+      ]
+    },
+    "15830": {
+      "revision_id": "110350803",
+      "sentences": [
+        [
+          24,
+          "0f56c51809a601dff301695de790eca666f11b267db761626b0409cf645efc13"
+        ],
+        [
+          131,
+          "a917e1f5bf1fb8a4e74683254d3c46241ec3c01a94e43dca2069698f1241c77e"
+        ]
+      ]
+    },
+    "16194": {
+      "revision_id": "111211405",
+      "sentences": [
+        [
+          78,
+          "093df4afb8157f87d8b9bf34b8e655249dc6d10f086ebd3edd3b7895922cb803"
+        ],
+        [
+          107,
+          "5104578757030c377d63f43a6f8deee6cb854092477bc6527cdc941eb48d98c7"
+        ],
+        [
+          260,
+          "4fef22dffb0753b2931fd922838161b9393e31a1d348ff47e6168d2c18c60dae"
+        ]
+      ]
+    },
+    "18467": {
+      "revision_id": "110081824",
+      "sentences": [
+        [
+          150,
+          "824183f531593ed07da2004c755397dd487aff47559ccaa7094e9628d8bdc588"
+        ]
+      ]
+    },
+    "18498": {
+      "revision_id": "111078243",
+      "sentences": [
+        [
+          177,
+          "91123cbed65afaaf383c90d655817c435789c0cc78484be70812bdfb5f445086"
+        ]
+      ]
+    },
+    "18602": {
+      "revision_id": "110439975",
+      "sentences": [
+        [
+          38,
+          "a9660bde562651003b53f562e92bd04f80a870e5cac91fb4858755c59de69373"
+        ]
+      ]
+    },
+    "18705": {
+      "revision_id": "110669569",
+      "sentences": [
+        [
+          478,
+          "e614c632dde2167f8333f7140f5b33cc12010e9c44e26a74a1eec28facb6f4d1"
+        ],
+        [
+          679,
+          "64776106ee537b95d64593ab717a70de5c3fdc3fbe99daaeb38ae7ec11e34de4"
+        ]
+      ]
+    },
+    "19196": {
+      "revision_id": "110163657",
+      "sentences": [
+        [
+          179,
+          "8498553a5af833a3353750976faa12afe403ab765fafd7bd84220fabbabfc8d7"
+        ],
+        [
+          201,
+          "3afa9992d9c8752e72c501c9fb691bb5f61cc4e823af6d838b569a9ba0460b80"
+        ],
+        [
+          218,
+          "0f6f1e667d7496f5734e4f18941d242b2889987378d11ed341a85c845476e73a"
+        ]
+      ]
+    },
+    "19589": {
+      "revision_id": "109992369",
+      "sentences": [
+        [
+          489,
+          "de031cad89d3985a1c734da0dc75daec0ac0a4b19004ab4cbe44fc01ba2e63bf"
+        ]
+      ]
+    },
+    "20944": {
+      "revision_id": "111064970",
+      "sentences": [
+        [
+          322,
+          "a4a6d91e690a839090862ae23e67a664857b781031a27909225873e30b142b10"
+        ]
+      ]
+    },
+    "21970": {
+      "revision_id": "110104482",
+      "sentences": [
+        [
+          164,
+          "daf9c1ee4d70348ea4e397110bf742deee4d622a1c855ebb10a3b6ba1178c8aa"
+        ]
+      ]
+    },
+    "22098": {
+      "revision_id": "106625518",
+      "sentences": [
+        [
+          24,
+          "0f368bb1cda7601c5a603446b49bc720d34aed39d904b5d83680f9cfb97bb03b"
+        ]
+      ]
+    },
+    "22496": {
+      "revision_id": "110370334",
+      "sentences": [
+        [
+          239,
+          "e669dc73cce76dec6d82ea2afa414ac881206eea67299146153b2c489cea7fc5"
+        ],
+        [
+          265,
+          "c5bd235d107dd4389cc62692b4e552b9e83610ccd2fc0b6473be28cbb9f0eebb"
+        ],
+        [
+          311,
+          "790ea7e37eae3515c97f35c32df3e91a6577bd19a0f1dbaf8b7f0b75efdb2389"
+        ],
+        [
+          390,
+          "f1ff8441c8adbb0d6c0fc64642eed6abd7e4dcdb1b4d962eff750f1a04df1c3a"
+        ]
+      ]
+    },
+    "23781": {
+      "revision_id": "108210953",
+      "sentences": [
+        [
+          113,
+          "871131dfeba82e97db32d8072df8a0ab01c4f0410fb09626c13db993f83b002c"
+        ]
+      ]
+    },
+    "24323": {
+      "revision_id": "110916067",
+      "sentences": [
+        [
+          50,
+          "88cb91eeb8609c10a52725f3254c01b06c795caa4eba5acf7aa890438ecc31fc"
+        ],
+        [
+          214,
+          "47b32ecf9a3f66aba48fb914895b311574c2868b0d06a51597a13606fc2dd4a1"
+        ]
+      ]
+    },
+    "25030": {
+      "revision_id": "109566081",
+      "sentences": [
+        [
+          20,
+          "bca28f60c509f40bd641ece5d26fd0322b0b7d39362d95184f1af4ec59a5d979"
+        ]
+      ]
+    },
+    "25384": {
+      "revision_id": "111067149",
+      "sentences": [
+        [
+          32,
+          "67d68d00e1892e9f3858a7d214a97fc4e3f6df0bb91b20d6e2bc8f32fbb52024"
+        ]
+      ]
+    },
+    "25635": {
+      "revision_id": "111214394",
+      "sentences": [
+        [
+          341,
+          "2f0e386490442026c61b191a0abb500ef1004d7c6d8d96777ee211ddd48f887d"
+        ],
+        [
+          548,
+          "17acd5e666fc3095b11ba4ed6ce2b3bc899ea63ee1964c8600687596e34334d6"
+        ],
+        [
+          566,
+          "43ecd82716f0dc574dad07aa931ee22be6343a0832db4dcff7776ef6af36bdaf"
+        ],
+        [
+          687,
+          "dba35fbad5a475c9fce39e4482466ee25120136e8957322311f5e9d1f8f032e2"
+        ]
+      ]
+    },
+    "26278": {
+      "revision_id": "109720476",
+      "sentences": [
+        [
+          106,
+          "08a67ec25ba0612bcdf25a4be78f6b0e03f4b32854b4a0022630225326263ed7"
+        ],
+        [
+          130,
+          "bfb68d7c5ef12eb4004bc013963ec6387fde89909b337f1f5bb1cd88a85e7829"
+        ],
+        [
+          170,
+          "29a0ac73617f3d943501b2eb51822b361765d34254dc592a6d34cfbced2b777e"
+        ]
+      ]
+    },
+    "26577": {
+      "revision_id": "110137885",
+      "sentences": [
+        [
+          28,
+          "6e0146e48bb4d5f227616a607c79a929d91e03993663abd1f629c97f418ea41a"
+        ]
+      ]
+    },
+    "26833": {
+      "revision_id": "111050641",
+      "sentences": [
+        [
+          104,
+          "fd6c236f3167ef1b0b593882a85ea3cba460c36be6184cf6f67d948435dec442"
+        ]
+      ]
+    },
+    "27271": {
+      "revision_id": "110362806",
+      "sentences": [
+        [
+          207,
+          "4d43325afd2d23222fd86f30dbb4549ea3e6ce1f9924ca822cfde50dabeeb665"
+        ]
+      ]
+    },
+    "27602": {
+      "revision_id": "110698217",
+      "sentences": [
+        [
+          169,
+          "ed9daabaaba8d55d84db4008e7c32fadf433440c4a3188f0f43c46348a8a6120"
+        ],
+        [
+          225,
+          "e6b01aba8cacba04925ccc860a7e5758f5ef80fdb8673700915c5d7b4368e2c5"
+        ]
+      ]
+    },
+    "28317": {
+      "revision_id": "111069999",
+      "sentences": [
+        [
+          150,
+          "150e205d979c26b07abe6ecb35aa81e6c55052428ee3c99a9b7d3925191dbedf"
+        ]
+      ]
+    },
+    "29636": {
+      "revision_id": "110791062",
+      "sentences": [
+        [
+          119,
+          "6d462f6600feb5c64c88d174a234ec8fc687a04cfbee5695cf76b5f016d5ae66"
+        ],
+        [
+          248,
+          "d53976474e34c9c68267aba27c2b383d786adadeccc1f3f81a1900ede0b7f8e5"
+        ],
+        [
+          276,
+          "fdaa4e7f871dbf6c9a5d0263f702b14850e8bf528500a322282fbe32bd1dd8d8"
+        ]
+      ]
+    },
+    "32675": {
+      "revision_id": "110241092",
+      "sentences": [
+        [
+          187,
+          "808a066435aaf8dd70309eee30a3f573f62013710f3918c2e845273cf2ed4588"
+        ],
+        [
+          188,
+          "04332026da1e6544447c3f423e4c3430375ee6476ae9ac13aa7c752ccc821808"
+        ],
+        [
+          236,
+          "7c25900f945e17650a061728a5bcf2fc31812952a258aa0ff9b3f3506ecd3294"
+        ]
+      ]
+    },
+    "34081": {
+      "revision_id": "110995742",
+      "sentences": [
+        [
+          146,
+          "3a7cc2ff41c75694dd13787bf2cb99e42c346f8586a8b4fcfd85be7b6660d836"
+        ],
+        [
+          180,
+          "01b4b116f867ae510c0de6459a318053f56532f25e1207f29630696cae73520f"
+        ],
+        [
+          360,
+          "629aecd5e79b50ba99aa33242bb01de12718e80677d6e03b53346c62e2856229"
+        ],
+        [
+          367,
+          "383c1bee30ad20bbf261fc3022c95f0fe7f53cd76e07579fb615785d7328e694"
+        ]
+      ]
+    },
+    "38580": {
+      "revision_id": "111213577",
+      "sentences": [
+        [
+          141,
+          "9fa105da7a74632e9fe67b620953e04884383ad4950bfbd14c0739bbe135c097"
+        ],
+        [
+          214,
+          "c179fa3ea2a50315b50badb554670f02ce1e47bb0e58d28fd2d30b64ed945943"
+        ],
+        [
+          233,
+          "5576332edeae35554da45abc9cbc09d9b1bb5edaac19190ee001e454ca62dd8b"
+        ],
+        [
+          311,
+          "07bd65ae84b0ab11b54091e79fd92347fd5ba7440e25ec272cc99cd02371679b"
+        ]
+      ]
+    },
+    "42860": {
+      "revision_id": "111135648",
+      "sentences": [
+        [
+          263,
+          "2696468db9ecad6e16ba91aa53bf3cc54c2d1d266ffe6e0d36f1bd09b58623e2"
+        ]
+      ]
+    },
+    "50811": {
+      "revision_id": "111213153",
+      "sentences": [
+        [
+          309,
+          "f08c2c9818dc592ea94bf0782db5d52d0ea051d0888fccd42c40fcdc8fe21519"
+        ],
+        [
+          334,
+          "0740cdd4fd1717453e6e0cf1bf63b51c03875bf0a9d0b722aa08080961d534e1"
+        ]
+      ]
+    },
+    "54146": {
+      "revision_id": "110418476",
+      "sentences": [
+        [
+          7,
+          "a50a085476b5d9780a85d63ef0aced99ce4a1e3428c7b2465f11ae08aed9f5ef"
+        ]
+      ]
+    },
+    "61393": {
+      "revision_id": "110672753",
+      "sentences": [
+        [
+          225,
+          "e305f4d8e524e7e445cefead5d98c82bae2848654d99fbbf96cb863e38f2ff02"
+        ]
+      ]
+    },
+    "80952": {
+      "revision_id": "110925301",
+      "sentences": [
+        [
+          31,
+          "a1cca2f3ed42684129e01a4fe5d8ea71e20b7e5ff1cd96012fde5761efeb9572"
+        ],
+        [
+          84,
+          "d263cdc972f779776f241ee91cc8fd87c5ba52f94bd8e8e14fc9d02f0953af88"
+        ]
+      ]
+    },
+    "97040": {
+      "revision_id": "110844761",
+      "sentences": [
+        [
+          75,
+          "5fbbd4b02ee130670a4b43b4d50e30758d71beecb799f71108b59f53d7596c59"
+        ]
+      ]
+    },
+    "110497": {
+      "revision_id": "110585580",
+      "sentences": [
+        [
+          2,
+          "056150bf1053c23a3083a88befd91e7010adfb9b32de3742db1df99c430e55cd"
+        ],
+        [
+          5,
+          "19b4225fc4208dc6e0667ce2b32ef90b14e2297c50c89144bab90e4d19250056"
+        ]
+      ]
+    }
+  }
+}

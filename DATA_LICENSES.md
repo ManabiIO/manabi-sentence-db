@@ -185,3 +185,18 @@ The AMI README link label includes “ShareAlike”. Its link target and the
 [pinned legal code](https://github.com/tsuruoka-lab/AMI-Meeting-Parallel-Corpus/blob/3f72877bf50b8ca83df79eb8d729e2dd5d79bea5/LICENSE.md)
 both specify Attribution 4.0. The adapter verifies both files before emitting
 any pairs. See the [selection notes](docs/corpus-expansion.md) for scope.
+
+## Travel examples and Wikipedia
+
+[Quasi Japanese Reviews](https://github.com/megagonlabs/quasi_japanese_reviews/tree/2a69131592b85d30b33ebb99860b101e9f3c8d27)
+by Yuta Hayashibe (2023), Megagon Labs and contributing crowdworkers is
+distributed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+Keep the attribution and change notice with each selected unit. The reviews
+are human-written simulations. The adapter retains only selected original
+sentences with NFC normalization and edge whitespace trimming.
+
+The selected Japanese Wikipedia text remains under
+[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). Keep the
+article title, contributor credit, permanent revision link, contributor
+history, license and extraction notice. Share adaptations under the applicable
+ShareAlike terms. No media is included.

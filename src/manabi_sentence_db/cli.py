@@ -46,7 +46,7 @@ def parser() -> argparse.ArgumentParser:
     snapshot.add_argument("--user-agent", default=os.getenv("SENTENCE_DB_USER_AGENT"))
     snapshot.add_argument(
         "--pinned-cache", type=Path,
-        help="Use local pinned AMI, JCommonsenseQA or VFD files only (optional .gz suffix)",
+        help="Use local pinned AMI, JCommonsenseQA, Quasi Reviews or VFD files only (optional .gz suffix)",
     )
     snapshot.add_argument(
         "--article-cache", type=Path,
@@ -122,7 +122,7 @@ def parser() -> argparse.ArgumentParser:
     )
     build.add_argument("--exclude-flag", action="append", default=[])
     build.add_argument("--document-selection", type=Path,
-                       help="Snapshot-bound Wikimedia page-ID allowlist JSON")
+                       help="Snapshot-bound Wikimedia page IDs (v1) or exact examples (v2) in JSON")
     build.add_argument(
         "--include-sexual-content",
         action="store_true",

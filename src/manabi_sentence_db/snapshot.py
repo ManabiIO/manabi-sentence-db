@@ -465,8 +465,8 @@ def create_snapshot(
     """
     output = Path(output)
     adapter = source["adapter"]
-    if pinned_cache is not None and adapter not in {"ami-meeting", "jcommonsenseqa", "vfd"}:
-        raise SnapshotError("--pinned-cache applies only to AMI, JCommonsenseQA and VFD")
+    if pinned_cache is not None and adapter not in {"ami-meeting", "jcommonsenseqa", "quasi-reviews", "vfd"}:
+        raise SnapshotError("--pinned-cache applies only to AMI, JCommonsenseQA, Quasi Reviews and VFD")
     if mode not in {"sample", "full"}:
         raise SnapshotError("Snapshot mode must be sample or full")
     if titles is not None and mode != "sample":
@@ -599,11 +599,13 @@ def create_snapshot(
             # rights, primary Japanese column and attribution before publication.
             for _ in iter_documents({"source": source, "files": files}, staging):
                 pass
-        elif adapter in {"ami-meeting", "jcommonsenseqa"}:
+        elif adapter in {"ami-meeting", "jcommonsenseqa", "quasi-reviews"}:
             from .pinned import acquire_pinned
 
             if adapter == "ami-meeting":
                 from .ami import inventory, validate_source
+            elif adapter == "quasi-reviews":
+                from .quasi_reviews import inventory, validate_source
             else:
                 from .jcommonsenseqa import inventory, validate_source
             validate_source(source)
