@@ -52,6 +52,38 @@ All review here was by assistants. Imported occurrences remain `unreviewed`.
 Source authorship, translation method and native-speaker review are distinct.
 No native-speaker certification or population quality estimate is implied.
 
+## Verified source build · 2026-12-11
+
+Clean revision `420f8ba07e39c9ca56cf0753636a9e8b411008a3` produced
+`build_e1f486d8ce724053a189d946314bb3ea`. Canonical verification, normalized
+export and SQLite integrity and foreign key checks passed. The 80,887,143-byte
+normalized ZIP has SHA-256
+`4aca9e7535108876c7ec690949557ccb72857c47edb774c148764cadf1902d85`.
+
+| Source | Works | Occurrences | Distinct Japanese texts |
+| --- | ---: | ---: | ---: |
+| VFD v2 | 288,332 | 467,475 | 241,946 |
+| AMI | 40 | 283 | 283 |
+| JCommonsenseQA | 358 | 358 | 358 |
+| Combined | 288,730 | 468,116 | 242,569 |
+
+VFD v2 admits 37,832 unpunctuated occurrences across 23,055 distinct texts.
+Of these, 2,263 have a counterpart in the previous VFD selection when
+terminal punctuation is ignored. The complete v2 review inventory excludes
+72 distinct whole turns, including the two earlier omissions. Across all
+copies it rejects 151 units for punctuation, 27 for wording and 35 for adult
+context. Relative to the previous 218,953 distinct VFD texts, the net
+source increase is 22,993.
+
+The three sets of additions contain 23,696 distinct exact texts. Of these,
+210 occur in the eleven normalized source archives of the October 24
+`prose-boundary-full` build. Another 18 occur in retained punctuated VFD,
+including 12 of those 210. This leaves **23,480** unmatched against that
+limited comparison. The comparison verified each sentence table against
+its manifest and used exact normalized Japanese text. It does not cover
+every subsequent supplement or the private serving corpus. No serving
+admission or release is recorded here.
+
 ## Reproduce the batch
 
 Use new output paths. The snapshot commands below use local files only.
