@@ -1,0 +1,853 @@
+{
+  "schema_version": 1,
+  "baseline_sha256": "2be787deffa8ffca99cd1737abd328022d4c14874c6e68eb637553f0268e05ad",
+  "union_ja": 20460966,
+  "union_sha256": "2e24a594719fb7dcfdc36d37360229a5dcf0eb778d491b86fe28f28dd43e4e48",
+  "archives": [
+    {
+      "path": "corpus-additions-2026-11-03/alt-parallel-ja.normalized.zip",
+      "bytes": 6949082,
+      "sha256": "699278e599948b3870a7ed68ca1c242876fd1d62eda9458c978e63fb72a21148",
+      "build_id": "build_746a3c6ca4ecad298dad79f2a9aba6d9",
+      "counts": {
+        "occurrences": 14696,
+        "references": 0,
+        "sentences": 14693,
+        "translations": 14696,
+        "works": 1882
+      }
+    },
+    {
+      "path": "corpus-additions-2026-11-03/asdc-talpco-ja.normalized.zip",
+      "bytes": 2203371,
+      "sha256": "f9ac173236c37135e254caa1f37553686e656e68966efae5d9b119689eb3ef52",
+      "build_id": "build_65e4c63c04542b122151bfeba8e65dcb",
+      "counts": {
+        "occurrences": 9994,
+        "references": 0,
+        "sentences": 6409,
+        "translations": 1372,
+        "works": 1582
+      }
+    },
+    {
+      "path": "corpus-additions-2026-11-03/globalvoices-65906-ja.normalized.zip",
+      "bytes": 15793,
+      "sha256": "de230f7bedc31ca0ae7a6dfde174fefff4c5f93ab5e7d56ae597672d01a524c1",
+      "build_id": "build_ac9878cf7447df7fb1e03f9ed9b903a7",
+      "counts": {
+        "occurrences": 25,
+        "references": 0,
+        "sentences": 25,
+        "translations": 0,
+        "works": 1
+      }
+    },
+    {
+      "path": "corpus-additions-2026-11-03/jec-basic-ja.normalized.zip",
+      "bytes": 2526545,
+      "sha256": "1319d6cb87aa5f8231e92f0dccdfcb0d73d971a89cc870706eccb3bb378769c4",
+      "build_id": "build_d2b0b40c6a1efcea4e7b262bcebb0710",
+      "counts": {
+        "occurrences": 4733,
+        "references": 0,
+        "sentences": 4733,
+        "translations": 9466,
+        "works": 4733
+      }
+    },
+    {
+      "path": "corpus-additions-2026-11-03/storybooks-japan-ja.normalized.zip",
+      "bytes": 238687,
+      "sha256": "4afde0c9c9712d29ad374879dc89581a411a8fe555a9e780ee77b5b817f43a4a",
+      "build_id": "build_5266d3f7bdd6c20ef802c865c2705ce8",
+      "counts": {
+        "occurrences": 806,
+        "references": 0,
+        "sentences": 800,
+        "translations": 0,
+        "works": 29
+      }
+    },
+    {
+      "path": "corpus-additions-2026-11-03/wikipedia-ja.sample-v7.normalized.zip",
+      "bytes": 43650322,
+      "sha256": "085d727938a93bd0dfa142170b3847dbae09cc56167cb301d29cfa135cf3d3c0",
+      "build_id": "build_950cab3200041bfd04e49738d1e47059",
+      "counts": {
+        "occurrences": 187313,
+        "references": 0,
+        "sentences": 185937,
+        "translations": 0,
+        "works": 11489
+      }
+    },
+    {
+      "path": "corpus-dialogue-captions-2026-11-03/mrmp-ja.normalized.zip",
+      "bytes": 13220133,
+      "sha256": "c7a86d207f22a448347a4f2b1d3c68246bc25f986fabfbd74f1b34df47985646",
+      "build_id": "build_c13c09151f3e5903360f9874d32a5523",
+      "counts": {
+        "occurrences": 77425,
+        "references": 0,
+        "sentences": 64551,
+        "translations": 0,
+        "works": 960
+      }
+    },
+    {
+      "path": "corpus-dialogue-captions-2026-11-03/yj-captions-ja.complete-0000.normalized.zip",
+      "bytes": 22698539,
+      "sha256": "befe3f0d3873699c788d1eb71937e2214706bbf9709f449293a2d25620febc77",
+      "build_id": "build_c13c09151f3e5903360f9874d32a5523",
+      "counts": {
+        "occurrences": 80004,
+        "references": 0,
+        "sentences": 77084,
+        "translations": 0,
+        "works": 80000
+      }
+    },
+    {
+      "path": "corpus-dialogue-captions-2026-11-03/yj-captions-ja.complete-0001.normalized.zip",
+      "bytes": 13928474,
+      "sha256": "46fc4d9fb4b7fc607b297bd4a08275def01f4e00c9386f7bda270bd299be3d47",
+      "build_id": "build_c13c09151f3e5903360f9874d32a5523",
+      "counts": {
+        "occurrences": 48632,
+        "references": 0,
+        "sentences": 47299,
+        "translations": 0,
+        "works": 48632
+      }
+    },
+    {
+      "path": "corpus-prose-dialogue-2026-11-04/jmrd.normalized.zip",
+      "bytes": 18956495,
+      "sha256": "f4d42d35259e5e63ede96abf94c622fe6bc924d16dd84a798db7f0b74b6cf070",
+      "build_id": "build_b8a980853663a0ab0b16c49abea8e84c",
+      "counts": {
+        "occurrences": 111378,
+        "references": 0,
+        "sentences": 59116,
+        "translations": 0,
+        "works": 5075
+      }
+    },
+    {
+      "path": "corpus-prose-dialogue-2026-11-04/massive-ja.normalized.zip",
+      "bytes": 3525537,
+      "sha256": "71a54576cb75c4302804a5434e2c99dfb39d721b8ecc150e984169a2672d2714",
+      "build_id": "build_ddff6f617cb77c166d09377b2500b466",
+      "counts": {
+        "occurrences": 13622,
+        "references": 0,
+        "sentences": 12820,
+        "translations": 0,
+        "works": 13598
+      }
+    },
+    {
+      "path": "corpus-prose-dialogue-2026-11-04/wikipedia.normalized.zip",
+      "bytes": 101502099,
+      "sha256": "5c0fd80a9d71106a8b4853f015c6eedd721b280c31288cf6f9432eca34c53102",
+      "build_id": "build_37ed461c94fca13b221438feed761dd0",
+      "counts": {
+        "occurrences": 437881,
+        "references": 0,
+        "sentences": 434474,
+        "translations": 0,
+        "works": 26695
+      }
+    },
+    {
+      "path": "corpus-vfd-2026-11-04/corpus-0000.normalized.zip",
+      "bytes": 2452257,
+      "sha256": "9217963af7dba1c9e26b73f7aeadf797893dab490b01d6489d7d4a015f211a02",
+      "build_id": "build_2918ef0827db1d8a594117454e41f1a6",
+      "counts": {
+        "occurrences": 12231,
+        "references": 0,
+        "sentences": 7169,
+        "translations": 0,
+        "works": 8000
+      }
+    },
+    {
+      "path": "corpus-vfd-2026-11-04/corpus-0001.normalized.zip",
+      "bytes": 2444063,
+      "sha256": "5b9ceb785381b9217263d93f6c318ff88535843c0e0bf5fb9453e6717b4d3c19",
+      "build_id": "build_2918ef0827db1d8a594117454e41f1a6",
+      "counts": {
+        "occurrences": 12290,
+        "references": 0,
+        "sentences": 7109,
+        "translations": 0,
+        "works": 8000
+      }
+    },
+    {
+      "path": "corpus-vfd-2026-11-04/corpus-0002.normalized.zip",
+      "bytes": 2447972,
+      "sha256": "ea1073996019fb1f7a4772645f981a70c56371661c785d7398847f4302e649b8",
+      "build_id": "build_2918ef0827db1d8a594117454e41f1a6",
+      "counts": {
+        "occurrences": 12365,
+        "references": 0,
+        "sentences": 7112,
+        "translations": 0,
+        "works": 8000
+      }
+    },
+    {
+      "path": "corpus-vfd-2026-11-04/corpus-0003.normalized.zip",
+      "bytes": 2454970,
+      "sha256": "577d48ce4f14adb0552590ccaee8668d6960f945fae87a243dba4819092653d3",
+      "build_id": "build_2918ef0827db1d8a594117454e41f1a6",
+      "counts": {
+        "occurrences": 12429,
+        "references": 0,
+        "sentences": 7153,
+        "translations": 0,
+        "works": 8000
+      }
+    },
+    {
+      "path": "corpus-vfd-2026-11-04/corpus-0004.normalized.zip",
+      "bytes": 2467144,
+      "sha256": "8f161ff42e0436ac5c4d83aca6a11c20c52d618506f5037ec9f2fa5eadb9494e",
+      "build_id": "build_2918ef0827db1d8a594117454e41f1a6",
+      "counts": {
+        "occurrences": 12432,
+        "references": 0,
+        "sentences": 7206,
+        "translations": 0,
+        "works": 8000
+      }
+    },
+    {
+      "path": "corpus-vfd-2026-11-04/corpus-0005.normalized.zip",
+      "bytes": 2468412,
+      "sha256": "c075ad3ddd76eadd771c518b14178ef3948e3d2a2a4c719de87cd6cffe980835",
+      "build_id": "build_2918ef0827db1d8a594117454e41f1a6",
+      "counts": {
+        "occurrences": 12366,
+        "references": 0,
+        "sentences": 7214,
+        "translations": 0,
+        "works": 8000
+      }
+    },
+    {
+      "path": "corpus-vfd-2026-11-04/corpus-0006.normalized.zip",
+      "bytes": 2458741,
+      "sha256": "12c02634fa720de707c70087a4d8195b97186cbfad8d3c1182509b7611a50722",
+      "build_id": "build_2918ef0827db1d8a594117454e41f1a6",
+      "counts": {
+        "occurrences": 12449,
+        "references": 0,
+        "sentences": 7132,
+        "translations": 0,
+        "works": 8000
+      }
+    },
+    {
+      "path": "corpus-vfd-2026-11-04/corpus-0007.normalized.zip",
+      "bytes": 2488666,
+      "sha256": "26726df3683c2a83b0ebcb952d7bb7a51b6419ad8eb8d6da2a3d28b865fef38b",
+      "build_id": "build_2918ef0827db1d8a594117454e41f1a6",
+      "counts": {
+        "occurrences": 12542,
+        "references": 0,
+        "sentences": 7267,
+        "translations": 0,
+        "works": 8000
+      }
+    },
+    {
+      "path": "corpus-vfd-2026-11-04/corpus-0008.normalized.zip",
+      "bytes": 2455464,
+      "sha256": "9909c04a15751997a5171386e268a8a2e620a156d844a37cbe53ce69d6e414a3",
+      "build_id": "build_2918ef0827db1d8a594117454e41f1a6",
+      "counts": {
+        "occurrences": 12302,
+        "references": 0,
+        "sentences": 7124,
+        "translations": 0,
+        "works": 8000
+      }
+    },
+    {
+      "path": "corpus-vfd-2026-11-04/corpus-0009.normalized.zip",
+      "bytes": 2470393,
+      "sha256": "a7febc69c54788db7d4bcd492b2b48e549c9b4fc384e12a85d2ad560bc6d3c33",
+      "build_id": "build_2918ef0827db1d8a594117454e41f1a6",
+      "counts": {
+        "occurrences": 12486,
+        "references": 0,
+        "sentences": 7196,
+        "translations": 0,
+        "works": 8000
+      }
+    },
+    {
+      "path": "corpus-vfd-2026-11-04/corpus-0010.normalized.zip",
+      "bytes": 2449144,
+      "sha256": "92e3a35e5eaa9fd34993052b86ec4f8cd516e98f7552a040d97b00a11d1087c4",
+      "build_id": "build_2918ef0827db1d8a594117454e41f1a6",
+      "counts": {
+        "occurrences": 12447,
+        "references": 0,
+        "sentences": 7028,
+        "translations": 0,
+        "works": 8000
+      }
+    },
+    {
+      "path": "corpus-vfd-2026-11-04/corpus-0011.normalized.zip",
+      "bytes": 2432596,
+      "sha256": "ceab4b2a8df736730ba3ddc9e10109319bc493f5f12f93efa108bc9bda1e003a",
+      "build_id": "build_2918ef0827db1d8a594117454e41f1a6",
+      "counts": {
+        "occurrences": 12376,
+        "references": 0,
+        "sentences": 6989,
+        "translations": 0,
+        "works": 8000
+      }
+    },
+    {
+      "path": "corpus-vfd-2026-11-04/corpus-0012.normalized.zip",
+      "bytes": 2514128,
+      "sha256": "45293d8d12f8df5297ab4758ac00461347efc420736f61d00266441d034f68d3",
+      "build_id": "build_2918ef0827db1d8a594117454e41f1a6",
+      "counts": {
+        "occurrences": 12618,
+        "references": 0,
+        "sentences": 7420,
+        "translations": 0,
+        "works": 8000
+      }
+    },
+    {
+      "path": "corpus-vfd-2026-11-04/corpus-0013.normalized.zip",
+      "bytes": 2440769,
+      "sha256": "fa8f8ad9274aedb413a6bb25b76c7ed400a85c57567745373388db04b30fc04c",
+      "build_id": "build_2918ef0827db1d8a594117454e41f1a6",
+      "counts": {
+        "occurrences": 12576,
+        "references": 0,
+        "sentences": 6912,
+        "translations": 0,
+        "works": 8000
+      }
+    },
+    {
+      "path": "corpus-vfd-2026-11-04/corpus-0014.normalized.zip",
+      "bytes": 2443583,
+      "sha256": "e0f120b28bcf5b9182e67fba7167d6d4a4ec445a819d44e3ae311ac064644164",
+      "build_id": "build_2918ef0827db1d8a594117454e41f1a6",
+      "counts": {
+        "occurrences": 12559,
+        "references": 0,
+        "sentences": 6969,
+        "translations": 0,
+        "works": 8000
+      }
+    },
+    {
+      "path": "corpus-vfd-2026-11-04/corpus-0015.normalized.zip",
+      "bytes": 2435785,
+      "sha256": "3d2324b1402e244eac55770a4d5fc01c60b5022bb8fe90e00ddbe0aafaaee0a4",
+      "build_id": "build_2918ef0827db1d8a594117454e41f1a6",
+      "counts": {
+        "occurrences": 12498,
+        "references": 0,
+        "sentences": 7037,
+        "translations": 0,
+        "works": 8000
+      }
+    },
+    {
+      "path": "corpus-vfd-2026-11-04/corpus-0016.normalized.zip",
+      "bytes": 2437162,
+      "sha256": "a0bf86edba2858a4fdbc0d4227bd9891493082b7f5b71e9a2301b0ee28f61192",
+      "build_id": "build_2918ef0827db1d8a594117454e41f1a6",
+      "counts": {
+        "occurrences": 12468,
+        "references": 0,
+        "sentences": 6995,
+        "translations": 0,
+        "works": 8000
+      }
+    },
+    {
+      "path": "corpus-vfd-2026-11-04/corpus-0017.normalized.zip",
+      "bytes": 2458371,
+      "sha256": "06e4457709fe911e1ca64f2362e33298a92c958e02b54fc92748c1621a7822e8",
+      "build_id": "build_2918ef0827db1d8a594117454e41f1a6",
+      "counts": {
+        "occurrences": 12476,
+        "references": 0,
+        "sentences": 7165,
+        "translations": 0,
+        "works": 8000
+      }
+    },
+    {
+      "path": "corpus-vfd-2026-11-04/corpus-0018.normalized.zip",
+      "bytes": 2462476,
+      "sha256": "c2e9e2acd96b132a79dda5d9e367139d6b1cc87eb1f4652fe1af6690ddf7f839",
+      "build_id": "build_2918ef0827db1d8a594117454e41f1a6",
+      "counts": {
+        "occurrences": 12494,
+        "references": 0,
+        "sentences": 7152,
+        "translations": 0,
+        "works": 8000
+      }
+    },
+    {
+      "path": "corpus-vfd-2026-11-04/corpus-0019.normalized.zip",
+      "bytes": 2441801,
+      "sha256": "8aed62414072220b6cffe3819b19010aa2db366de4fcf2be72a51c2dac29031b",
+      "build_id": "build_2918ef0827db1d8a594117454e41f1a6",
+      "counts": {
+        "occurrences": 12387,
+        "references": 0,
+        "sentences": 7094,
+        "translations": 0,
+        "works": 8000
+      }
+    },
+    {
+      "path": "corpus-vfd-2026-11-04/corpus-0020.normalized.zip",
+      "bytes": 2453637,
+      "sha256": "664bc7b1de4a0af339600e0402924f8a843e6db025259d80e2b02a7dca3a5878",
+      "build_id": "build_2918ef0827db1d8a594117454e41f1a6",
+      "counts": {
+        "occurrences": 12227,
+        "references": 0,
+        "sentences": 7151,
+        "translations": 0,
+        "works": 8000
+      }
+    },
+    {
+      "path": "corpus-vfd-2026-11-04/corpus-0021.normalized.zip",
+      "bytes": 2473850,
+      "sha256": "330eb3cd97540bd18f0d5d86b96a611313ea167eceeb21d2e66ebf8c7e9a11eb",
+      "build_id": "build_2918ef0827db1d8a594117454e41f1a6",
+      "counts": {
+        "occurrences": 12407,
+        "references": 0,
+        "sentences": 7240,
+        "translations": 0,
+        "works": 8000
+      }
+    },
+    {
+      "path": "corpus-vfd-2026-11-04/corpus-0022.normalized.zip",
+      "bytes": 2513498,
+      "sha256": "ab061fc7e962b031c3694707d2c6f3ec9b0fb408b6c38acb4243e3dd583a6802",
+      "build_id": "build_2918ef0827db1d8a594117454e41f1a6",
+      "counts": {
+        "occurrences": 12599,
+        "references": 0,
+        "sentences": 7369,
+        "translations": 0,
+        "works": 8000
+      }
+    },
+    {
+      "path": "corpus-vfd-2026-11-04/corpus-0023.normalized.zip",
+      "bytes": 2445825,
+      "sha256": "a7a32b6fd4f85a2467fa8b5e4bd438f83db5ba9666620c17c98bab2d10f4760a",
+      "build_id": "build_2918ef0827db1d8a594117454e41f1a6",
+      "counts": {
+        "occurrences": 12153,
+        "references": 0,
+        "sentences": 7110,
+        "translations": 0,
+        "works": 8000
+      }
+    },
+    {
+      "path": "corpus-vfd-2026-11-04/corpus-0024.normalized.zip",
+      "bytes": 2472835,
+      "sha256": "c5777c6caeef2815e9aaa140b37c85b8d1e1f2461a444d4f9c199aff113c8a17",
+      "build_id": "build_2918ef0827db1d8a594117454e41f1a6",
+      "counts": {
+        "occurrences": 12339,
+        "references": 0,
+        "sentences": 7198,
+        "translations": 0,
+        "works": 8000
+      }
+    },
+    {
+      "path": "corpus-vfd-2026-11-04/corpus-0025.normalized.zip",
+      "bytes": 2454895,
+      "sha256": "14fb8ba6775e3048c9cfd57eb577aa293a7146767b17b55a9d832eb62e1c9162",
+      "build_id": "build_2918ef0827db1d8a594117454e41f1a6",
+      "counts": {
+        "occurrences": 12262,
+        "references": 0,
+        "sentences": 7130,
+        "translations": 0,
+        "works": 8000
+      }
+    },
+    {
+      "path": "corpus-vfd-2026-11-04/corpus-0026.normalized.zip",
+      "bytes": 2469106,
+      "sha256": "15b8366b203364d75a2179e4d766f5d62365cc92fca8a15df8f36b856b0bf695",
+      "build_id": "build_2918ef0827db1d8a594117454e41f1a6",
+      "counts": {
+        "occurrences": 12389,
+        "references": 0,
+        "sentences": 7167,
+        "translations": 0,
+        "works": 8000
+      }
+    },
+    {
+      "path": "corpus-vfd-2026-11-04/corpus-0027.normalized.zip",
+      "bytes": 2479529,
+      "sha256": "d021262a2e511b19aa41b6371c3f803cab60d7baca64c2f2aa4d4f837240711f",
+      "build_id": "build_2918ef0827db1d8a594117454e41f1a6",
+      "counts": {
+        "occurrences": 12415,
+        "references": 0,
+        "sentences": 7214,
+        "translations": 0,
+        "works": 8000
+      }
+    },
+    {
+      "path": "corpus-vfd-2026-11-04/corpus-0028.normalized.zip",
+      "bytes": 2488618,
+      "sha256": "1d0467cfe6169e3cbfc8845388538d9e155867f138c3fc3c1160f1fc4175f61c",
+      "build_id": "build_2918ef0827db1d8a594117454e41f1a6",
+      "counts": {
+        "occurrences": 12447,
+        "references": 0,
+        "sentences": 7280,
+        "translations": 0,
+        "works": 8000
+      }
+    },
+    {
+      "path": "corpus-vfd-2026-11-04/corpus-0029.normalized.zip",
+      "bytes": 2466061,
+      "sha256": "dc4691d36462ee6b40d18fd5f4647680f1ae8c188c0c55e9fda7d266f689e303",
+      "build_id": "build_2918ef0827db1d8a594117454e41f1a6",
+      "counts": {
+        "occurrences": 12435,
+        "references": 0,
+        "sentences": 7167,
+        "translations": 0,
+        "works": 8000
+      }
+    },
+    {
+      "path": "corpus-vfd-2026-11-04/corpus-0030.normalized.zip",
+      "bytes": 2466303,
+      "sha256": "232911c68c809b2c7953c3b524fd089bfcb295267b7889453d4d485d1b990edd",
+      "build_id": "build_2918ef0827db1d8a594117454e41f1a6",
+      "counts": {
+        "occurrences": 12330,
+        "references": 0,
+        "sentences": 7175,
+        "translations": 0,
+        "works": 8000
+      }
+    },
+    {
+      "path": "corpus-vfd-2026-11-04/corpus-0031.normalized.zip",
+      "bytes": 2446644,
+      "sha256": "be6b750fe4541d3f1853b4726050fcafd39e0c4e2ec3dfdd28c88b4da8b1f9dc",
+      "build_id": "build_2918ef0827db1d8a594117454e41f1a6",
+      "counts": {
+        "occurrences": 12217,
+        "references": 0,
+        "sentences": 7086,
+        "translations": 0,
+        "works": 8000
+      }
+    },
+    {
+      "path": "corpus-vfd-2026-11-04/corpus-0032.normalized.zip",
+      "bytes": 2478011,
+      "sha256": "75fa481ebf42c426705256273690efb56e9436570e69d36ec15bb0cba216c705",
+      "build_id": "build_2918ef0827db1d8a594117454e41f1a6",
+      "counts": {
+        "occurrences": 12423,
+        "references": 0,
+        "sentences": 7253,
+        "translations": 0,
+        "works": 8000
+      }
+    },
+    {
+      "path": "corpus-vfd-2026-11-04/corpus-0033.normalized.zip",
+      "bytes": 2471925,
+      "sha256": "b49b0a7d8a27dfebace4e0452ba6b39c3526ae3f35985f49c7c5ff7f57c66884",
+      "build_id": "build_2918ef0827db1d8a594117454e41f1a6",
+      "counts": {
+        "occurrences": 12377,
+        "references": 0,
+        "sentences": 7207,
+        "translations": 0,
+        "works": 8000
+      }
+    },
+    {
+      "path": "corpus-vfd-2026-11-04/corpus-0034.normalized.zip",
+      "bytes": 1628618,
+      "sha256": "256d0b3eeb07320e090684c5607ceeef4e7e123a076c690196e5ccb2fb595ce7",
+      "build_id": "build_2918ef0827db1d8a594117454e41f1a6",
+      "counts": {
+        "occurrences": 8035,
+        "references": 0,
+        "sentences": 4663,
+        "translations": 0,
+        "works": 5242
+      }
+    },
+    {
+      "path": "corpus-wikipedia-expanded-2026-11-04/corpus-0000.normalized.zip",
+      "bytes": 66111293,
+      "sha256": "43be53ebaed1ab81c8e01f4a3d9e1f9317918033c039a35156904c71113cfa56",
+      "build_id": "build_0227dbd5022d182d7cb9114de66733ac",
+      "counts": {
+        "occurrences": 287293,
+        "references": 0,
+        "sentences": 285870,
+        "translations": 0,
+        "works": 8000
+      }
+    },
+    {
+      "path": "corpus-wikipedia-expanded-2026-11-04/corpus-0001.normalized.zip",
+      "bytes": 42491664,
+      "sha256": "1de47657fb72e336ef164cc3967151186c0bc6db883f0dd4148f80bf2744ba7e",
+      "build_id": "build_0227dbd5022d182d7cb9114de66733ac",
+      "counts": {
+        "occurrences": 180617,
+        "references": 0,
+        "sentences": 179639,
+        "translations": 0,
+        "works": 8000
+      }
+    },
+    {
+      "path": "corpus-wikipedia-expanded-2026-11-04/corpus-0002.normalized.zip",
+      "bytes": 34518877,
+      "sha256": "742f60054be33cb61ad89a9186e38309bb2a325a89930ea61b49fd433317e401",
+      "build_id": "build_0227dbd5022d182d7cb9114de66733ac",
+      "counts": {
+        "occurrences": 144943,
+        "references": 0,
+        "sentences": 144017,
+        "translations": 0,
+        "works": 8000
+      }
+    },
+    {
+      "path": "corpus-wikipedia-expanded-2026-11-04/corpus-0003.normalized.zip",
+      "bytes": 29182385,
+      "sha256": "ab3660dce7ef21e244e6515526f501105d18d574b94562fd1e1284f962d81614",
+      "build_id": "build_0227dbd5022d182d7cb9114de66733ac",
+      "counts": {
+        "occurrences": 121652,
+        "references": 0,
+        "sentences": 120731,
+        "translations": 0,
+        "works": 8000
+      }
+    },
+    {
+      "path": "corpus-wikipedia-expanded-2026-11-04/corpus-0004.normalized.zip",
+      "bytes": 26957796,
+      "sha256": "2de17e40054d313d70feaa6a645a770f6d94f60ac6b459bfd3b241881ecce922",
+      "build_id": "build_0227dbd5022d182d7cb9114de66733ac",
+      "counts": {
+        "occurrences": 111697,
+        "references": 0,
+        "sentences": 110735,
+        "translations": 0,
+        "works": 8000
+      }
+    },
+    {
+      "path": "corpus-wikipedia-expanded-2026-11-04/corpus-0005.normalized.zip",
+      "bytes": 27694131,
+      "sha256": "ba48af80b0932f5bc8f2995c68764dd042cc641ee9488074f8353dc9981d5a0c",
+      "build_id": "build_0227dbd5022d182d7cb9114de66733ac",
+      "counts": {
+        "occurrences": 114854,
+        "references": 0,
+        "sentences": 113878,
+        "translations": 0,
+        "works": 8000
+      }
+    },
+    {
+      "path": "corpus-wikipedia-expanded-2026-11-04/corpus-0006.normalized.zip",
+      "bytes": 27661260,
+      "sha256": "381835df848944b3bfb23061155c8a364167b23d158eb27eeb4eca6f909fea8c",
+      "build_id": "build_0227dbd5022d182d7cb9114de66733ac",
+      "counts": {
+        "occurrences": 114620,
+        "references": 0,
+        "sentences": 113698,
+        "translations": 0,
+        "works": 8000
+      }
+    },
+    {
+      "path": "corpus-wikipedia-expanded-2026-11-04/corpus-0007.normalized.zip",
+      "bytes": 24579413,
+      "sha256": "789227cbca327c666b3f51cbbf4a92baf706a4b368fbfe46f582e3864de0c8e8",
+      "build_id": "build_0227dbd5022d182d7cb9114de66733ac",
+      "counts": {
+        "occurrences": 100974,
+        "references": 0,
+        "sentences": 100231,
+        "translations": 0,
+        "works": 8000
+      }
+    },
+    {
+      "path": "corpus-wikipedia-expanded-2026-11-04/corpus-0008.normalized.zip",
+      "bytes": 25041610,
+      "sha256": "61106fdf03d857eda341e5b0867f2d4c8265cbcf9a81d2cca35f7cfb55bb9621",
+      "build_id": "build_0227dbd5022d182d7cb9114de66733ac",
+      "counts": {
+        "occurrences": 102984,
+        "references": 0,
+        "sentences": 102086,
+        "translations": 0,
+        "works": 8000
+      }
+    },
+    {
+      "path": "corpus-wikipedia-expanded-2026-11-04/corpus-0009.normalized.zip",
+      "bytes": 26483200,
+      "sha256": "760f38619ecd5460667b39e1b8a551d413645a5ad1c6a28ca756bb4568979cee",
+      "build_id": "build_0227dbd5022d182d7cb9114de66733ac",
+      "counts": {
+        "occurrences": 110261,
+        "references": 0,
+        "sentences": 109192,
+        "translations": 0,
+        "works": 8000
+      }
+    },
+    {
+      "path": "corpus-wikipedia-expanded-2026-11-04/corpus-0010.normalized.zip",
+      "bytes": 24634984,
+      "sha256": "7a8e44a2780b04c2133f9dfa02fe4123b253b321e75ec5c1d06e8e59e6df0eb0",
+      "build_id": "build_0227dbd5022d182d7cb9114de66733ac",
+      "counts": {
+        "occurrences": 102097,
+        "references": 0,
+        "sentences": 101185,
+        "translations": 0,
+        "works": 8000
+      }
+    },
+    {
+      "path": "corpus-wikipedia-expanded-2026-11-04/corpus-0011.normalized.zip",
+      "bytes": 24731380,
+      "sha256": "4ebdc60af453f8d71ff195b8e1a99dccd93fe274bafd149fd87429444cb48ed9",
+      "build_id": "build_0227dbd5022d182d7cb9114de66733ac",
+      "counts": {
+        "occurrences": 102694,
+        "references": 0,
+        "sentences": 101330,
+        "translations": 0,
+        "works": 8000
+      }
+    },
+    {
+      "path": "corpus-wikipedia-expanded-2026-11-04/corpus-0012.normalized.zip",
+      "bytes": 25482610,
+      "sha256": "3acd5688d4c2fd8c33fbef5cdd72b5446830295eecf40124e7560f8d179bf16e",
+      "build_id": "build_0227dbd5022d182d7cb9114de66733ac",
+      "counts": {
+        "occurrences": 105333,
+        "references": 0,
+        "sentences": 104128,
+        "translations": 0,
+        "works": 8000
+      }
+    },
+    {
+      "path": "corpus-wikipedia-expanded-2026-11-04/corpus-0013.normalized.zip",
+      "bytes": 23331075,
+      "sha256": "69b51731e75d617d0fafd88b9563efff08f1e801d77cd5349697dcbd379dfce6",
+      "build_id": "build_0227dbd5022d182d7cb9114de66733ac",
+      "counts": {
+        "occurrences": 95816,
+        "references": 0,
+        "sentences": 94430,
+        "translations": 0,
+        "works": 8000
+      }
+    },
+    {
+      "path": "corpus-wikipedia-expanded-2026-11-04/corpus-0014.normalized.zip",
+      "bytes": 23960315,
+      "sha256": "94cf54726d83cb144c9e1d88fc1a003b18f0f359195fa053c63040199d82f493",
+      "build_id": "build_0227dbd5022d182d7cb9114de66733ac",
+      "counts": {
+        "occurrences": 98552,
+        "references": 0,
+        "sentences": 97454,
+        "translations": 0,
+        "works": 8000
+      }
+    },
+    {
+      "path": "corpus-wikipedia-expanded-2026-11-04/corpus-0015.normalized.zip",
+      "bytes": 19134565,
+      "sha256": "42476497d05bc31978fc1b17b8daf932d672fe2284f19e44f62ee50de9043f19",
+      "build_id": "build_0227dbd5022d182d7cb9114de66733ac",
+      "counts": {
+        "occurrences": 78565,
+        "references": 0,
+        "sentences": 78033,
+        "translations": 0,
+        "works": 4937
+      }
+    },
+    {
+      "path": "jaquad-v18/refined-v18.normalized.zip",
+      "bytes": 27924688,
+      "sha256": "f5d9aa5d165682afa335808d226241624de553ab7500dd2b397fde128b199422",
+      "build_id": "build_a5ee198ca615ffcc90624887d93764aa",
+      "counts": {
+        "occurrences": 112533,
+        "references": 0,
+        "sentences": 111997,
+        "translations": 0,
+        "works": 40614
+      }
+    },
+    {
+      "path": "kyoto/kyoto.zip",
+      "bytes": 124956348,
+      "sha256": "f57ac6fce990d3cfa38cadc1946afa974db12e3f93a680c1c4824a7a6d0ebc49",
+      "build_id": "build_39c12a1893446aa5e27ca148fec50508",
+      "counts": {
+        "occurrences": 287797,
+        "references": 0,
+        "sentences": 282225,
+        "translations": 287797,
+        "works": 14094
+      }
+    }
+  ]
+}

@@ -1,0 +1,124 @@
+# Historical Japanese text coverage, 12 December 2026
+
+The reconciled index contains **20,460,966 distinct Japanese text hashes**.
+It measures research coverage across snapshots. It cannot measure how many
+texts are new to a user, eligible for serving, good standalone examples,
+or correctly translated. Selected page IDs are insufficient evidence that a
+sentence was extracted. Older versions can contribute different wording.
+
+## Accounting
+
+The prior index had 18,113,589 keys. A single replay of the 65 normalized
+archives found 3,444,072 distinct Japanese texts. Of these, 1,096,695 were
+already present. The remaining **2,347,377** extend the index. A separate
+merge using the rebuilt Kyoto corpus last produced byte-identical output.
+The SHA-256 of the new sorted stream of raw 32-byte digests is
+`2e24a594719fb7dcfdc36d37360229a5dcf0eb778d491b86fe28f28dd43e4e48`.
+
+First credit depends on input order. The following figures use the order in
+[the pinned inventory](../tools/coverage-20261212.json).
+
+| Input | Additional distinct texts |
+| --- | ---: |
+| corpus-additions-2026-11-03, excluding historical Kyoto | 150,926 |
+| corpus-dialogue-captions-2026-11-03 | 183,890 |
+| corpus-prose-dialogue-2026-11-04 | 366,075 |
+| corpus-vfd-2026-11-04 | 62 |
+| corpus-wikipedia-expanded-2026-11-04 | 1,333,087 |
+| JaQuAD v18 | 86,483 |
+| Rebuilt Kyoto v2.01 | 226,854 |
+
+The archives total 939,625,923 bytes. Counts before cross-archive deduplication
+are 651,563 works, 3,506,653 sentence rows, 3,789,637 occurrences and 313,331
+translations. There were 14,289 occurrences with content flags. Independent
+source occurrences and translations remain in their original archives.
+Never reconstruct a work by joining identities from different snapshots.
+
+## Context and provenance
+
+The November Kyoto archive contained 56,413 links across omitted ordinals.
+It also asserted Japanese origin without adequate evidence. It is excluded.
+The replacement was built from NICT Kyoto 2.01, snapshot
+`6e74f45e77d65f4904e77cf1206e74780f3dbdbbe573998ae59ab128eefc9c3b`,
+source SHA-256 `456172bdd1d7a32dbe68ae3e55e0a6de25a4f40582636fd7712a5404319a10e5`,
+with clean corpus revision `bea149d390c9be706602c399941b7879ffa46eaa`.
+All 14,094 work identities, source hashes and titles matched. Matching by work
+and ordinal, all 287,797 retained occurrence IDs and both text digests agreed.
+Current extraction rules omitted 404 old units. The replacement adds no units,
+records unknown language origin and has 217,249 adjacent links. All pairs
+remain unreviewed in the source data.
+
+Across all 65 archives there were 2,190,126 reciprocal adjacent links and
+947,948 gaps between retained ordinals. Checks cover the recorded ordinals.
+Some older Wikipedia inputs can renumber after earlier filtering and lack the
+transformation record needed to prove continuity. Do not use these counts to
+authorize context display. Historical Git provenance is also incomplete on
+some inputs. Checksums establish which archives were examined.
+
+## Review
+
+Two independent cohorts covered direct Wikipedia plus JaQuAD and the other
+sources including historical Kyoto. Each was deduplicated internally against
+the prior index. Each supplied 350 deterministic random rows and 350 further
+rows sampled round-robin across anomaly types. Another 350 English pairs came
+from Kyoto (322), ALT (19), JEC (6) and TALPCo (3), avoiding previously sampled
+rows in their cohort. All 1,750 sample rows were read by models. There were
+1,749 different Japanese digests. The samples preceded the Kyoto replacement.
+
+| Sample | Review holds | Still present |
+| --- | ---: | ---: |
+| Wikipedia random | 30 | 30 |
+| Wikipedia risk | 176 | 176 |
+| Other random | 38 | 38 |
+| Other risk | 108 | 100 |
+| Pairs | 90 | 90 |
+
+Nine sampled rows, including eight holds, were absent in the replacement.
+These are triage decisions, not population estimates. Reasons include broken
+particles, absent definitions or tables, title annotations, dropped information
+and mistranslations. Dialogue can legitimately omit subjects and endings.
+
+A follow-up examined 51 English links with conflicting four-digit figures
+missed by the general numeric and formatting checks. Review found 48 year
+conflicts, one omitted deadline and two imperial chronology false alarms.
+Two conflicts had already been held. The year hint skips imperial markers,
+decades and adjacent years to allow for common calendar conversions. More
+complex conversions and differing historical claims need individual review.
+
+[The hold list](../tools/review-holds-20261212.tsv) keys 344 Japanese cases by
+source and text hash and 137 English links by source and both hashes. A pair
+hold cannot affect another rendering or the Japanese text in isolation.
+These holds guide offline review and are independent of serving policy.
+
+The full screen emitted 20,590 occurrence alerts and 2,910 English link
+alerts, including all 481 holds. Of the holds, 222 Japanese and 52 English
+also matched a heuristic. The 308,598 English links screened exclude 4,733
+non-English translations. The date-specific hints routed 49 year discrepancies
+and 412 possible omissions. No automatic correction, approval or deletion was
+applied. A missing alert offers no assurance of quality.
+
+## Replay
+
+Use Python 3.12 or newer with the project dependencies and a fresh local
+output path. Acquire the five tagged releases from this repository and lay
+out their exact assets relative to the input root as listed in the inventory.
+The two further inputs are local normalized artifacts under
+`jaquad-v18/refined-v18.normalized.zip` and `kyoto/kyoto.zip`. The previous
+binary index and these two artifacts must be supplied separately. Use the
+normal shared producer lease and check free space for one temporary compiled
+archive plus the output. The merge also holds distinct incoming keys in memory.
+
+```sh
+python tools/reconcile_corpus.py tools/coverage-20261212.json INPUT_ROOT PRIOR.bin UNION.bin
+python tools/release_screen.py VERIFIED.sqlite --sha256 COMPILED_SHA256 > review.jsonl
+```
+
+The first command validates archive hashes, manifests, normalized admission,
+ownership, context, and the expected final count and digest before linking
+the output into place. The second reads a completed immutable SQLite database
+from the normalized compiler. Use its own SHA-256, distinct from the ZIP
+checksum. Each JSON line identifies an occurrence or translation, its source,
+the database checksum, and any matching heuristic and sample position. The
+summary goes to standard error. Use a separate fresh output per input and
+retain the corresponding archives for inspection. The tools never merge
+provenance across files or write to the live database.
