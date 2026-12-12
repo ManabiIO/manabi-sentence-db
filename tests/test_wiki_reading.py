@@ -37,6 +37,8 @@ TEXT = "流氷は、日本のオホーツク海沿岸の観光資源ともなっ
     "text",
     [
         "静的性質とは、静止壁を指する。",
+        "一様分布からのわずかなずれが非線形性を示する。",
+        "開口部から指状の仮足をの伸ばしている。",
         "小さな穴は外から空気を通する。",
         "複数の要素は新しい効果を生み出する。",
         "少女の顔は花とともに描かれいる。",
@@ -54,6 +56,7 @@ def test_broken_endings_do_not_enter_reading_queue(reading, text):
     "text",
     [
         "快速列車は隣の県まで直通する。",
+        "博物館は古い道具を展示する。",
         "弦の構造は多くの楽器に共通する。",
         "果物は市場を通じて広く流通する。",
         "職人は伝統を守りつつも新しい技法を試している。",
@@ -61,6 +64,25 @@ def test_broken_endings_do_not_enter_reading_queue(reading, text):
 )
 def test_similar_valid_forms_remain_eligible(reading, text):
     assert reading.rank(text, "例", tokens) > 0
+
+
+def test_references_to_missing_material(reading):
+    for text in [
+        "体育分野では、次の者が対象となる。",
+        "試験不安は、次の要素からなる。",
+        "調査結果は次の表にまとめた。",
+        "本記事では両方を併記している。",
+        "一般的な事例については後ほど説明する。",
+    ]:
+        assert reading.rank(text, "例", tokens) == 0
+    assert not reading.CONTEXT.search("次の表現方法を探している。")
+
+
+def test_japan_is_not_a_context_reference(reading):
+    for text in ["日本人は昔から温泉を活用してきた。", "日本文化には独自の特徴がある。"]:
+        assert reading.rank(text, "例", tokens) > 0
+    for text in ["本人は取材に応じなかった。", "本文には挿絵が添えられている。"]:
+        assert reading.CONTEXT.search(text)
 
 
 def test_title_priority_and_grammar(reading):
