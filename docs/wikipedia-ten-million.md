@@ -108,3 +108,45 @@ The combined preview contains 1,979 distinct examples across 1,730 articles.
 
 - Normalized selection ZIP SHA-256 `d54ef8e9f815245c6a85070a8173b020e0fcda16c6174d3952d54fcd325d5ef7`
 - SQLite SHA-256 `9276ff2f0df4e0f25099b86e6aac2309776451d0b2b131b7ceec7e8512d665b2`
+
+## Follow-up batch on 12 December
+
+The next 40,000 cached pages (zero-based pieces 32–35) included 38 earlier
+selections. The remaining 39,962 produced 37,043 works and 434,714 occurrences
+with 2,402 flagged. Five normalized archives held 427,780 Japanese rows.
+After collapsing 3,028 cross-bucket repeats, 424,752 distinct texts remained.
+Of these, 10,608 were already in the previous 118 archives. The new union is
+**10,882,679** (+414,144). The separate canonical and export counts agreed.
+The link audit verified 278,355 adjacent pairs and 119,316 gaps.
+
+The run directory is `data/research/wiki-next-20261212-WKWM6B`. For the
+sampling command above use this build, the previous baseline list plus the
+37 preceding buckets, seed `next`, and version 2. Random sampling precedes
+flags and ranking. The model read all 112 of 600 random texts up to 23
+characters and all 167 of 915 targeted texts up to 22 characters. Two random
+texts and no targeted texts entered the selection. These length-limited
+reviews are unsuitable for estimating prevalence.
+
+Ranking yielded 9,898 candidates. Screening all 54 tier 4 texts and 134
+tier 3 texts up to 24 characters added 15 and 25 examples respectively.
+One reviewed tier 3 text also appeared in the random sample. A separate
+model read the first 600 tier 3 texts from the preceding batch, shortlisting
+87. A second pass kept 81. The deferred dragonfly example on page 1198850
+also passed. The [124 pins](../sources/wikipedia-everyday-next-20261001.json)
+cover 122 pages, with 42 examples from the new batch and 82 from the earlier
+one. They add no extra texts to the union. All 124 matched the original
+occurrence IDs and text, with no flags and no adjacent links. All remain
+unreviewed. The combined preview reached 2,103 examples from 1,849 articles.
+
+Version 3 of the advisory rules separates numerical thresholds from list
+introductions and catches more table, diagram and item pointers. Reviewing
+all 29 changes on the new unflagged first occurrences found 23 additional
+list signals, one markup signal rerouted to lists and five numerical mass
+limits released from the list queue. None of those five was auto-approved.
+
+- Bulk build `build_6c26df4e05b31041a0a97ae8fb772ece` at `6584a7f`
+- Bulk ZIP SHA-256 `382e03c44799909cc4aca7a210ccc98f693e81da0cec03d9a8f3e66206af0a88`
+- Sorted binary baseline digests SHA-256 `1057121054f2d3fbaa29aa428d17e971622ff776bbba8dcdae44fda8e08214c6`
+- Selected build `build_69d5fa08a8f8d0396d24e1ac000b3606` at `10c59f4`
+- Selection ZIP SHA-256 `1d893a5a7a6c171658e34c4ed6f64a28eb22b408fd855d5ee598b9a3c3386442`
+- SQLite SHA-256 `d495cd70b449c50f8754924b1c25247bcb8d33d63c52adfb11ffa42d1762d43e`
