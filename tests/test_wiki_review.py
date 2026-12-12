@@ -104,3 +104,29 @@ def test_build_population_excludes_baseline_but_keeps_flags(review):
     assert not alerts  # Already in the random sample
     with pytest.raises(ValueError):
         list(review.build_rows([dict(doc, language="en")], set(), "build"))
+
+
+@pytest.mark.parametrize("limit", ["60-70cm", "３歳", "五人", "1.5 kg", "10％", "20"])
+def test_numerical_limit_is_not_a_list(review, limit):
+    text = f"対象は{limit}以下のものが多い。"
+    assert review.suspicion(text, version=2) == "list"
+    assert review.suspicion(text, version=3) is None
+    assert review.suspicion("右図では" + text, version=3) == "list"
+    assert review.suspicion(text + "以下のものを選ぶ。", version=3) == "list"
+    assert review.suspicion(text + "。", version=3) == "repetition"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "仕様は以下の表の通りである。",
+        "会場は以下の図に示す。",
+        "順番はつぎのように決まる。",
+        "規定は次の順序で配置される。",
+        "詳細は各項目を参照。",
+    ],
+)
+def test_additional_list_prompts(review, text):
+    assert review.suspicion(text, version=2) is None
+    assert review.suspicion(text, version=3) == "list"
+    assert review.suspicion("小学生以下の表彰者も多い。", version=3) is None

@@ -36,12 +36,31 @@ FOLLOW_UP = {
 }
 
 
+# A numerical upper bound such as 70cm以下のもの doesn't introduce a list.
+LIMIT = re.compile(
+    r"[0-9０-９一二三四五六七八九十百千万億]+\s*"
+    r"(?:[kmcμ]?m|[mk]?g|[m]?l|[％%]|人|歳|年|日|円|個|本|点|キロ|センチ|メートル)?"
+    r"以下のもの",
+    re.IGNORECASE,
+)
+
+
+MORE_LISTS = re.compile(
+    r"以下の(?:[表図](?=[をのにでがは、。])|人物)|つぎの(?:ように|とおり)|次の順序で|各項目を参照"
+)
+
+
 def suspicion(text, *, version=1):
-    if version not in (1, 2):
+    if version not in (1, 2, 3):
         raise ValueError("Unknown review version")
-    if version == 2:
+    if version == 3 and MORE_LISTS.search(text):
+        return "list"
+    if version >= 2:
         for reason, pattern in FOLLOW_UP.items():
-            if pattern.search(text):
+            candidate = text
+            if version == 3 and reason == "list" and "以下のもの" in text:
+                candidate = LIMIT.sub(" ", text)
+            if pattern.search(candidate):
                 return reason
     nominal = False
     for reason, pattern in RULES.items():
@@ -49,7 +68,7 @@ def suspicion(text, *, version=1):
         if match:
             # A noun ending in の or と need not be a hanging particle.
             if (
-                version == 2
+                version >= 2
                 and reason == "boundary"
                 and match.start() > 0
                 and text.endswith(("もの。", "こと。"))
@@ -114,7 +133,7 @@ def sample_review(rows, *, seed, random_size, per_reason, version=1):
     """Sample once per text. Resolve overlaps in favor of the random arm."""
     random = Sample(seed + "-random-v1", random_size)
     targeted = {key: Sample(seed + "-risk-v1", per_reason) for key in (*RULES, "unbalanced")}
-    if version == 2:
+    if version >= 2:
         targeted["nominal"] = Sample(seed + "-risk-v1", per_reason)
     seen = set()
     for row in rows:
@@ -161,7 +180,7 @@ def main():
     parser.add_argument(
         "--version",
         type=int,
-        choices=(1, 2),
+        choices=(1, 2, 3),
         default=1,
         help="Anomaly rules only. Random priorities stay fixed.",
     )
