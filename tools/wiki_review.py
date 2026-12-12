@@ -27,16 +27,42 @@ RULES = {
 }
 
 
-def suspicion(text):
+# Keep the initial audit reproducible. These follow-up patterns were found by
+# reading both the random sample and high-ranked false negatives.
+FOLLOW_UP = {
+    "list": re.compile(r"右図|左図|上図|右表|左表|以下の(?:もの|通り|とおり)|当該記事参照"),
+    "boundary": re.compile(r"からに至る。$|^と改め、|^ぐらいである。$"),
+    "repetition": re.compile(r"はまたは、"),
+}
+
+
+def suspicion(text, *, version=1):
+    if version not in (1, 2):
+        raise ValueError("Unknown review version")
+    if version == 2:
+        for reason, pattern in FOLLOW_UP.items():
+            if pattern.search(text):
+                return reason
+    nominal = False
     for reason, pattern in RULES.items():
-        if pattern.search(text):
+        match = pattern.search(text)
+        if match:
+            # A noun ending in の or と need not be a hanging particle.
+            if (
+                version == 2
+                and reason == "boundary"
+                and match.start() > 0
+                and text.endswith(("もの。", "こと。"))
+            ):
+                nominal = True
+                continue
             return reason
     if any(
         text.count(left) != text.count(right)
         for left, right in ("（）", "()", "【】", "［］", "[]")
     ):
         return "unbalanced"
-    return None
+    return "nominal" if nominal else None
 
 
 def priority(seed, digest):
@@ -65,10 +91,31 @@ class Sample:
         return [item[2] for item in sorted(self.heap, reverse=True)]
 
 
-def sample_review(rows, *, seed, random_size, per_reason):
+def build_rows(records, excluded, build_id):
+    """Include even flagged or specialist occurrences before deduplication."""
+    for doc in records:
+        if doc["language"] != "ja" or doc["source_id"] != "wikipedia-ja":
+            raise ValueError("Expected Japanese Wikipedia documents")
+        for item in doc["sentences"]:
+            if bytes.fromhex(item["text_sha256"]) not in excluded:
+                yield dict(
+                    build_id=build_id,
+                    page_id=doc["native_id"],
+                    revision_id=doc["revision"]["id"],
+                    ordinal=item["ordinal"],
+                    occurrence_id=item["id"],
+                    text_sha256=item["text_sha256"],
+                    text=item["text"],
+                    content_flags=item["content_flags"],
+                )
+
+
+def sample_review(rows, *, seed, random_size, per_reason, version=1):
     """Sample once per text. Resolve overlaps in favor of the random arm."""
     random = Sample(seed + "-random-v1", random_size)
     targeted = {key: Sample(seed + "-risk-v1", per_reason) for key in (*RULES, "unbalanced")}
+    if version == 2:
+        targeted["nominal"] = Sample(seed + "-risk-v1", per_reason)
     seen = set()
     for row in rows:
         digest = hashlib.sha256(row["text"].encode()).digest()
@@ -79,7 +126,7 @@ def sample_review(rows, *, seed, random_size, per_reason):
         seen.add(digest)
         random.add(digest, row)
         if not row.get("content_flags"):
-            reason = suspicion(row["text"])
+            reason = suspicion(row["text"], version=version)
             if reason:
                 targeted[reason].add(digest, row)
     sample = random.rows()
@@ -102,22 +149,53 @@ def main():
     from manabi_sentence_db.serialization import canonical_json, parse_json
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("queue", type=Path, help="Zstandard JSONL from wiki_reading.py")
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("queue", nargs="?", type=Path, help="Zstandard JSONL from wiki_reading.py")
+    source.add_argument("--build", type=Path, help="Sample the full verified Wikipedia build")
+    parser.add_argument(
+        "--baseline-list", type=Path, help="Prior ZIP paths, one per line, for --build"
+    )
     parser.add_argument("--seed", required=True)
     parser.add_argument("--random-size", type=int, default=500)
     parser.add_argument("--per-reason", type=int, default=150)
+    parser.add_argument(
+        "--version",
+        type=int,
+        choices=(1, 2),
+        default=1,
+        help="Anomaly rules only. Random priorities stay fixed.",
+    )
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     output = args.output.absolute()
     if output.resolve() != output or output.is_symlink() or output.exists():
         parser.error("Use a fresh directory outside symlinks")
-    with zstandard.open(args.queue, "rt", encoding="utf-8") as f:
-        sample, alerts = sample_review(
-            (parse_json(line) for line in f),
-            seed=args.seed,
-            random_size=args.random_size,
-            per_reason=args.per_reason,
-        )
+    options = dict(
+        seed=args.seed,
+        random_size=args.random_size,
+        per_reason=args.per_reason,
+        version=args.version,
+    )
+    if args.build:
+        from wiki_bucket_yield import baseline_hashes
+
+        from manabi_sentence_db.build import iter_records, verify_build
+
+        excluded = set()
+        if args.baseline_list:
+            paths = [Path(s) for s in args.baseline_list.read_text().splitlines() if s.strip()]
+            if not paths:
+                parser.error("Empty baseline list")
+            excluded = baseline_hashes(paths)
+        catalog = verify_build(args.build)
+        records = iter_records(args.build, catalog, "wikipedia-ja")
+        rows = build_rows(records, excluded, catalog["build_id"])
+        sample, alerts = sample_review(rows, **options)
+    else:
+        if args.baseline_list:
+            parser.error("--baseline-list requires --build")
+        with zstandard.open(args.queue, "rt", encoding="utf-8") as f:
+            sample, alerts = sample_review((parse_json(line) for line in f), **options)
     output.mkdir()
     for name, rows in (("random", sample), ("alerts", alerts)):
         for suffix, data in (("", rows), ("-text", [row["text"] for row in rows])):

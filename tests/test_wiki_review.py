@@ -49,3 +49,58 @@ def test_flagged_in_population_only(review):
     rows = [dict(row(f"次のもの{i}"), content_flags=["violence"]) for i in range(20)]
     sample, alerts = review.sample_review(rows, seed="a", random_size=10, per_reason=20)
     assert len(sample) == 10 and not alerts
+
+
+@pytest.mark.parametrize(
+    "text,original,updated",
+    [
+        ("花の形は右図のようになる。", None, "list"),
+        ("固定には以下のものが使われる。", None, "list"),
+        ("北口からに至る。", None, "boundary"),
+        ("と改め、再開した。", None, "boundary"),
+        ("人々はまたは、別の種類である。", None, "repetition"),
+        ("雨の日に使うもの。", "boundary", "nominal"),
+        ("順番を守ること。", "boundary", "nominal"),
+        ("、雨の日に使うもの。", "boundary", "boundary"),
+        ("同店で使うもの。", "boundary", "reference"),
+    ],
+)
+def test_follow_up(review, text, original, updated):
+    assert review.suspicion(text) == original
+    assert review.suspicion(text, version=2) == updated
+
+
+def test_rule_change_preserves_random_arm(review):
+    rows = [row(f"地図の記号{i}は右図のようになる。") for i in range(30)]
+    kwargs = dict(seed="stable", random_size=5, per_reason=30)
+    original, alerts = review.sample_review(rows, **kwargs)
+    revised, new_alerts = review.sample_review(rows, version=2, **kwargs)
+    assert original == revised and not alerts and len(new_alerts) == 25
+
+
+def test_build_population_excludes_baseline_but_keeps_flags(review):
+    prior = row("昔から残るもの。")
+    items = [
+        dict(r, ordinal=i, id=str(i), content_flags=flags)
+        for i, (r, flags) in enumerate(
+            [
+                (prior, []),
+                (row("初めて見るもの。"), []),
+                (row("右図のように表す。"), ["violence"]),
+            ]
+        )
+    ]
+    doc = dict(
+        language="ja",
+        source_id="wikipedia-ja",
+        native_id="5",
+        revision={"id": "123"},
+        sentences=items,
+    )
+    rows = list(review.build_rows([doc], {bytes.fromhex(prior["text_sha256"])}, "build"))
+    assert [r["occurrence_id"] for r in rows] == ["1", "2"]
+    assert rows[1]["content_flags"] == ["violence"]
+    _, alerts = review.sample_review(rows[:1], seed="test", random_size=1, per_reason=1, version=2)
+    assert not alerts  # Already in the random sample
+    with pytest.raises(ValueError):
+        list(review.build_rows([dict(doc, language="en")], set(), "build"))
