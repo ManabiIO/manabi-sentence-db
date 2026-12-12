@@ -50,3 +50,28 @@ def test_audit_retains_source_and_rejects_other_wikis(audit):
     assert row["text"] == row["original"].replace("\ufffc", "")
     with pytest.raises(ValueError):
         list(audit.proposals(page, dict(manifest, source=dict(source, id="wikibooks-ja"))))
+
+
+def test_review_deduplication_and_disjoint_alerts(audit):
+    import hashlib
+    import io
+
+    review = importlib.import_module("wiki_footnote_review")
+    source = dict(id="wikipedia-ja", title="Japanese Wikipedia", language="ja",
+                  license={"id": "CC-BY-SA-4.0"})
+    rows = []
+    for i in range(6):
+        page = dict(title="雪", native_id=str(i), revision_id="15", timestamp="2026-12-01T00:00:00Z",
+                    text=f"この地域では冬の積雪は{i}メートルになる{{{{r|x}}}}。")
+        rows.extend(audit.proposals(page, dict(source=source, snapshot_id="demo")))
+    assert len(rows) == 6
+    union = bytes.fromhex(rows[0]["text_sha256"])
+    expected = hashlib.sha256(union).hexdigest()
+    result = review.sample(rows + rows, io.BytesIO(union), expected, 2, b"x", [rows[1]["text_sha256"]])
+    assert result["available"] == 4
+    assert len(result["random"]) == len(result["alerts"]) == 2
+    assert {r["text"] for r in result["random"] + result["alerts"]} == {r["text"] for r in rows[2:]}
+    with pytest.raises(ValueError, match="Wrong research union"):
+        review.sample(rows, io.BytesIO(b""), expected, 2, b"x")
+    with pytest.raises(ValueError, match="Invalid proposal"):
+        review.sample([dict(rows[0], original="雪。")], io.BytesIO(union), expected, 2, b"x")

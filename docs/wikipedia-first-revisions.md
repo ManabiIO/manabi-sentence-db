@@ -91,3 +91,27 @@ alerts, including broken endings, unusual script runs and unresolved
 references. No pair showed an unintended join. Profile fragments, missing
 lists, awkward particles and a likely typo in a pickling article still
 occurred. Do not count these candidates as approved or exported examples.
+
+The expanded audit evaluated all 6,829 matching pages in those five
+chunks, including the pilot. It found 14,395 proposed occurrences.
+After subtracting the original union, 13,446 occurrences on 3,015 pages
+remained, representing 13,424 distinct texts. The retained zstd JSONL
+has SHA-256
+75f4db82418b77ba8621699e8158d20e6b3ce0bd37232404c760cc0619c00375.
+Every record was checked for the original revision, contributor history,
+license, unchanged text except for markers and unique page/ordinal.
+A separate streaming comparison found no digest in the research union.
+
+Use the full audit and the pilot JSONL to reproduce the second sample.
+
+```sh
+PYTHONPATH=src python tools/wiki_footnote_review.py audit.jsonl.zst union.bin \
+  --sha256 40969fee5e8b67f5277a4ee2b22690297a62ff79791f87c9203b2459a89816b8 \
+  --exclude footnotes.jsonl --seed footnote-v2 --count 250
+```
+
+Excluding 935 pilot texts left 12,489. Individually checking another
+250 random and 250 alert pairs brought coverage to 800 disjoint texts.
+The second sample also showed no splicing. The original prose still
+contained list numbers, missing subjects, doubled particles and references
+to absent material. Keep both samples out of automatic admission.
