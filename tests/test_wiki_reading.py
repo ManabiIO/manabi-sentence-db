@@ -33,6 +33,36 @@ def tokens(text):
 TEXT = "流氷は、日本のオホーツク海沿岸の観光資源ともなっている。"
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "静的性質とは、静止壁を指する。",
+        "小さな穴は外から空気を通する。",
+        "複数の要素は新しい効果を生み出する。",
+        "少女の顔は花とともに描かれいる。",
+        "原因は衝撃が伝達されたものよるものである。",
+        "先頭の馬はほかの馬の走行を妨害しつつも。",
+        "記事はまだ未整理のため、書きかけの項目です。",
+    ],
+)
+def test_broken_endings_do_not_enter_reading_queue(reading, text):
+    assert reading.BROKEN_END.search(text)
+    assert reading.rank(text, "例", lambda _: pytest.fail("unexpected tokenization")) == 0
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "快速列車は隣の県まで直通する。",
+        "弦の構造は多くの楽器に共通する。",
+        "果物は市場を通じて広く流通する。",
+        "職人は伝統を守りつつも新しい技法を試している。",
+    ],
+)
+def test_similar_valid_forms_remain_eligible(reading, text):
+    assert reading.rank(text, "例", tokens) > 0
+
+
 def test_title_priority_and_grammar(reading):
     assert reading.rank(TEXT, "流氷", tokens) == 4
     assert reading.rank(TEXT, "観光", tokens) == 2

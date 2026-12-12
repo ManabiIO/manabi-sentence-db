@@ -54,12 +54,17 @@ VAGUE = re.compile(
     r"^(?:島|湖|山|山頂|村|町|市|湾|駅|公園|川|道路|池|建物|橋|港|海岸|地方|地域|住民|住人|周囲|市内|園内|園|幼虫|成虫|雌|雄|雛|幼鳥|成鳥|果実|花|葉|幹|体|体色|父|母|妻|娘|息子|気候|城|ダム|会場|料理|祭り|人口|水深|施設|観光客|地形|夏|冬|春|秋|南部|北部|東部|西部|山腹|登山道|露天風呂|晴れた日|店内|地区|種類|色|主な産業|メンバー|生息地|教会|道路|歴史|言語|民族|交通|駅舎|列車|学校|会社|大会|作品)(?:の|に|を|で|は|が|も|から|まで|と|内|周辺|付近)"
 )
 HIRAGANA = re.compile("[ぁ-ゖ]")
+# Keep these out of standalone practice queues without changing the source archive.
+# The particle matters here. 直通する, 共通する and 流通する are common valid endings.
+BROKEN_END = re.compile(
+    r"(?:を(?:指|通)する|生み出する|描かれいる|ものよるものである|しつつも|書きかけの項目です)。$"
+)
 
 
 def rank(text, title, tagger):
     if not FORM.fullmatch(text) or text.count("、") > 2 or "、、" in text:
         return 0
-    if HARM.search(text) or CONTEXT.search(text) or START.match(text):
+    if BROKEN_END.search(text) or HARM.search(text) or CONTEXT.search(text) or START.match(text):
         return 0
     kana = len(HIRAGANA.findall(text)) / len(text)
     if kana < 0.29 or not re.match(r"^[^、]{1,20}[はが]", text):
