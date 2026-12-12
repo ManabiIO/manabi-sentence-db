@@ -104,3 +104,65 @@ The standalone build is `build_88603c3a369aac631f825a1ffd5d0d80`.
 Its normalized ZIP SHA-256 is
 `d22c3730dd57e776e46040d2f632abfe165917e04087afd5faf28cff1a6a359a`.
 The SQLite export passed integrity and foreign-key checks.
+
+## Reading examples from the same bulk export
+
+The [next selection](../sources/wikipedia-everyday-reading-20261001.json)
+contains 218 more standalone sentences on 209 pages. The five everyday
+selections now contain 1,771 distinct Japanese texts on 1,534 pages. Some
+pages contribute different sentences to multiple selections. The 218 are
+already counted in the 2,363,315 bulk texts.
+
+The [review tool](../tools/wiki_reading.py) reads verified canonical records.
+It excludes earlier Japanese text hashes, flagged occurrences and specialist
+tags, then considers the first remaining occurrence per text. It checks the
+page title and categories, sentence length and punctuation, explicit topic
+or subject particles and predicate endings. Fugashi with UniDic distinguishes
+particles from similar strings inside words. The rankings are review aids.
+They cannot certify grammar, factual accuracy or safety.
+
+| Tier | Review cue | Selected in first 40 |
+| --- | --- | ---: |
+| 4 | Short text with the title before the particle and an everyday keyword | 20 |
+| 3 | Short text with the title before the particle | 10 |
+| 2 | Short text with an everyday keyword and a simple subject phrase | 5 |
+| 1 | Remaining candidates | 1 |
+
+These are exploratory judgments from one assistant looking at sentence text
+without article titles. They are neither independent ratings nor estimates
+for the whole corpus. The first pass routed 57,471 candidates in deterministic
+hash order within tiers. Screening covered all 362 tier 4 entries, the first
+40 per remaining tier and 316 additional candidates on everyday topics.
+Of 798 inspected texts, 218 were selected. Keep the `unreviewed` label.
+
+The final rule set also excludes 200 more candidates containing terms such
+as 事故 and 投与. Replaying it with both selections excluded produced 57,053
+rows. After removing 572 previously inspected and declined occurrences,
+56,481 candidates remain. Of those, 3,172 are tier 3 and 2,755 tier 2.
+The local directory `data/research/wiki-filter-20261212-jueFAt` contains
+`decisions.json` keyed by occurrence ID and the remaining `pending.jsonl.zst`.
+These files are internal review material. Use the source build to recover
+rights, links and context for any future selections.
+
+Run the following from the repository root with the bulk build in
+`$OUT/build`, the same 56-archive list and a fresh scratch directory.
+The tokenizer dependencies are isolated from the project environment.
+
+```sh
+uv pip install --python .venv/bin/python --target "$SCRATCH/deps" \
+  fugashi==1.5.2 unidic-lite==1.0.8
+PYTHONPATH="$SCRATCH/deps:src" .venv/bin/python tools/wiki_reading.py \
+  --build "$OUT/build" --baseline-list "$BASELINE_LIST" \
+  --exclude-selection sources/wikipedia-everyday-scale-20261001.json \
+  --exclude-selection sources/wikipedia-everyday-reading-20261001.json \
+  --output "$SCRATCH/next.jsonl.zst"
+```
+
+For the 218-example export, use the serial build command above with the
+new exact selection and a fresh output directory. The local build replayed
+checksum-verified cached pages from the same XML scan through the Wikimedia
+adapter. All 218 occurrence IDs, source ordinals and texts matched the
+bulk records. The export retained one adjacent pair and left eight gaps
+unlinked. SQLite integrity, foreign keys and text hashes passed.
+Build `build_35d808976a9945d45edb27f831295959` produced the normalized ZIP
+with SHA-256 `ffd378d69bb109657a2878ead413e536955e28dfad3ef3ab77194d1d32796f1e`.
