@@ -39,6 +39,7 @@
         "ami-meeting",
         "quasi-reviews",
         "conversation-initiation",
+        "visual-genome",
         "jcommonsenseqa",
         "talpco",
         "jaquad"

@@ -79,6 +79,10 @@ def load_source(path: Path) -> dict:
         from .conversation_initiation import validate_source
 
         validate_source(source)
+    if source["adapter"] == "visual-genome":
+        from .visual_genome import validate_source
+
+        validate_source(source)
     if source["adapter"] == "quasi-reviews":
         from .quasi_reviews import validate_source
 

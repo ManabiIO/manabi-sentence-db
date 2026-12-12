@@ -209,3 +209,12 @@ Credit [Satoshi Akasaki and Nobuhiro Kaji (2019)](https://aclanthology.org/N19-1
 Yahoo Japan Corporation and contributing crowdworkers. Preserve the line link
 and Manabi's selection and normalization notice. The export includes only
 the conversational field. The linked social posts are outside this grant.
+
+## Japanese Visual Genome VQA
+
+[Yahoo Japan's Japanese Visual Genome VQA annotations](https://github.com/yahoojapan/ja-vg-vqa/tree/9a19236618563ca9b08d9f1e5cfa8b2869714063#license)
+are licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+Credit [Nobuyuki Shimizu, Na Rong and Takashi Miyazaki (2018)](https://aclanthology.org/C18-1163/),
+Yahoo Japan Corporation and contributing crowdworkers. Preserve the QA ID,
+release link, selection and normalization notice with each question. The
+license covers annotations. No rights to the photographs are implied.

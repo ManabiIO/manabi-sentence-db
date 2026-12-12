@@ -1,0 +1,24 @@
+schema_version: 1
+id: yahoo-visual-genome-ja
+title: Yahoo Japan Japanese Visual Genome VQA — selected standalone questions
+language: ja
+adapter: visual-genome
+homepage: https://github.com/yahoojapan/ja-vg-vqa
+license:
+  id: CC-BY-4.0
+  url: https://creativecommons.org/licenses/by/4.0/
+attribution:
+  text: >-
+    Nobuyuki Shimizu, Na Rong and Takashi Miyazaki (2018), Japanese Visual
+    Genome VQA dataset, Yahoo Japan Corporation and contributing crowdworkers.
+    CC BY 4.0. Manabi selected the question field only, normalized NFC and
+    trimmed edge whitespace.
+  url: https://github.com/yahoojapan/ja-vg-vqa/tree/9a19236618563ca9b08d9f1e5cfa8b2869714063
+license_evidence:
+  - https://github.com/yahoojapan/ja-vg-vqa/blob/9a19236618563ca9b08d9f1e5cfa8b2869714063/README.md#license
+  - https://aclanthology.org/C18-1163/
+notes:
+  - Japanese questions written by crowdworkers in response to photographs. No image rights are implied. Images are never acquired.
+  - One independent work per selected qa_id. Answers, object annotations and neighboring questions are excluded.
+acquisition:
+  revision: 9a19236618563ca9b08d9f1e5cfa8b2869714063
