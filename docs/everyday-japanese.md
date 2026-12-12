@@ -252,3 +252,44 @@ count. The 39 distinct tables contain 6,621,235 rows including overlap.
 After removing the four matches described above, none of the 166 new NFC
 text hashes occurred in those tables. This measures local coverage only.
 There was no live index update.
+
+## Wider Japanese Wikipedia selection
+
+The [wide selection](../sources/wikipedia-everyday-wide-20261001.json)
+adds **1,121 distinct sentences from 997 articles**. Across the three
+everyday Wikipedia selections that brings coverage to 1,252 examples on
+1,080 pages. This batch includes 317 examples of up to 25 characters,
+466 of 26–35 characters and 338 of 36 or more, including punctuation.
+
+We scanned all 1,520,837 eligible articles in the same October 1 dump.
+Excluding 514,096 page IDs from existing selections and reservations
+left 1,006,741 pages for discovery. Title, category, length and subject
+filters narrowed the search. The prose extractor and quality checks
+yielded 31,403 candidate occurrences under those filters. Three Astra
+6.3 Medium reviewers screened separate packets totaling 8,503 sentences
+and shortlisted 1,326. A further pass removed 198 weaker selections,
+two duplicate matches and five repetitive or specialist examples.
+Only the final pins are needed to reproduce the corpus. Screening was
+selective and does not establish factual accuracy or human review.
+
+The overlap check verified sentence member hashes and row counts for
+44 distinct sentence tables across 55 local normalized archives. None
+of the selected texts matched those Japanese rows by exact text or after
+NFKC normalization and removal of punctuation, symbols and whitespace.
+This comparison does not cover every serving index.
+
+Use the commands under **Further Japanese Wikipedia selection** with
+a fresh output directory and substitute
+`sources/wikipedia-everyday-wide-20261001.json` for the document selection.
+The build at `1990a33d4a0a45dc1b18188115aa7a439e548d84` used a local
+`indexed_bzip2` 2.0.1 reader with five threads for XML decompression.
+The standard reader needs no additional dependency. The snapshot,
+XML parser, prose extraction and canonicalization were unchanged.
+
+Build `build_5c974d8f68cd63b00308a539796ef025` passed verification.
+The 439,910-byte normalized ZIP has SHA-256
+`683a54d8661b78d7bd70d337abea41a119211ff6886008efc24668f8ab292b64`.
+SQLite integrity and foreign keys passed. All 1,121 occurrences matched
+the full-article IDs, revision links, contributor histories and text pins.
+Three consecutive pairs retained links and all 121 ordinal gaps stayed
+unlinked. The examples remain untranslated and unreviewed under CC BY-SA 4.0.
