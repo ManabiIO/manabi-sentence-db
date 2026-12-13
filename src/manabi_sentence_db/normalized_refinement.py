@@ -68,7 +68,8 @@ def _validate_receipt(receipt, build_id, depth=1):
         raise DataError("Invalid or excessive normalized refinement lineage")
     _identity(receipt.get("policy_version"))
     if (receipt["transform"] == REVIEWED
-            and receipt["policy_version"] != reviewed_occurrences.POLICY_VERSION):
+            and receipt["policy_version"] not in ("reviewed-occurrences-v1",
+                                                  reviewed_occurrences.POLICY_VERSION)):
         raise DataError("Unknown reviewed occurrence policy")
     for key in ("input_zip_sha256", "input_manifest_sha256", "policy_sha256",
                 "implementation_sha256", "parent_receipt_sha256"):

@@ -17,9 +17,9 @@ from release_screen import japanese_alert, load_holds
 from manabi_sentence_db.reviewed_occurrences import DECISIONS_SHA256, load_decisions
 from manabi_sentence_db.serialization import DataError, canonical_json, digest_json, sha256_file
 
-PACKET_SHA256 = "d50ff0670602967bd4debdaf265a4ca91e75edd7dea14046ffd9f94bad92b7cc"
+PACKET_SHA256 = "e71623d7d62704b6e0f15ba3cd9415bb0706d765dba4dd0533b74f7af435f92d"
 INVENTORY_SHA256 = "e6f6febdc36dc4f911ebe6aa9a594467da8d7eccb8d8bbea2355efbb75535c76"
-IMPACT_SHA256 = "3be162cbca44f6e4bc24722477a8851e1feb0e9c1129cbc1182cd045abdc3cbf"
+IMPACT_SHA256 = "d7069447aff37f75d41e4feb00fb16205201682005438318090df3a347c36ce2"
 
 
 def matches(db, decisions):

@@ -19,9 +19,9 @@ from manabi_sentence_db.serialization import DataError, sha256_file
 
 def test_frozen_decisions():
     rows = reviewed.load_decisions()
-    assert len(rows) == 4121
+    assert len(rows) == 7844
     assert Counter(signal for signal, held in rows.values() if held) == {
-        "repetition": 1847, "boundary": 1053, "broken-gloss": 180, "unbalanced": 31}
+        "repetition": 1847, "boundary": 1053, "broken-gloss": 180, "unbalanced": 31, "list": 3583}
     holds = reviewed.holds_by_digest()
     for (source, digest), (signal, held) in rows.items():
         expected = "reviewed-" + signal if held else None
@@ -79,6 +79,10 @@ def test_reviewed_cli_preserves_other_owners_and_omission_barriers(tmp_path, mon
     receipt = manifest["normalized_refinement_provenance"]
     assert receipt["transform"] == refinement.REVIEWED
     assert receipt["rejected_occurrences_by_reason"] == {"reviewed-repetition": 2}
+    legacy = dict(receipt, policy_version="reviewed-occurrences-v1")
+    refinement._validate_receipt(legacy, manifest["build_id"])
+    with pytest.raises(DataError, match="Unknown reviewed"):
+        refinement._validate_receipt(dict(legacy, policy_version="unknown"), manifest["build_id"])
     packet = _review_packet(review)
     assert packet["binding"]["policy_sha256"] == receipt["policy_sha256"]
     assert packet["cases"][0]["work"]["attribution"] == original["works"][0]["attribution"]

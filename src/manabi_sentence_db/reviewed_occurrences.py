@@ -7,10 +7,10 @@ from pathlib import Path
 
 from .serialization import DataError
 
-POLICY_VERSION = "reviewed-occurrences-v1"
+POLICY_VERSION = "reviewed-occurrences-v2"
 DECISIONS = Path(__file__).with_suffix(".json")
-DECISIONS_SHA256 = "5ec9aa9419553ae2928742797984068cce8477029c304b5c53f24ca772e49ac6"
-SIGNALS = ("boundary", "broken-gloss", "repetition", "unbalanced")
+DECISIONS_SHA256 = "de10612419113bb262bb5c8a37d3aa9467a134596f8549867de06aeac46126ba"
+SIGNALS = ("boundary", "broken-gloss", "list", "repetition", "unbalanced")
 
 
 def load_decisions():
@@ -18,7 +18,7 @@ def load_decisions():
     if hashlib.sha256(data).hexdigest() != DECISIONS_SHA256:
         raise DataError("Reviewed occurrence checksum mismatch")
     rows = json.loads(data)
-    if not isinstance(rows, list) or len(rows) != 4121:
+    if not isinstance(rows, list) or len(rows) != 7844:
         raise DataError("Incomplete reviewed occurrence packet")
     result = {}
     for row in rows:

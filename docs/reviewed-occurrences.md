@@ -5,10 +5,10 @@ occurrences. The inventory SHA-256 is
 `e6f6febdc36dc4f911ebe6aa9a594467da8d7eccb8d8bbea2355efbb75535c76`.
 It is a subset of the research corpus. The research total does not change.
 
-Models read all 4,121 distinct source and text pairs routed to four queues
+The v2 packet covers 7,844 distinct source and text pairs in five queues
 after excluding previously held Japanese keys. The original screen emitted
 20,590 occurrence alerts. Deduplication within source and removal of prior
-holds left 19,112 pairs. The other 14,991 alerts remain outside this review.
+holds left 19,112 pairs. The other 11,268 alerts remain outside this review.
 These are targeted samples and cannot estimate corpus-wide error rates.
 
 | Initial signal | Read | Hold | No new hold |
@@ -17,7 +17,18 @@ These are targeted samples and cannot estimate corpus-wide error rates.
 | Boundary | 1,914 | 1,053 | 861 |
 | Broken gloss | 203 | 180 | 23 |
 | Unbalanced | 35 | 31 | 4 |
-| Total | 4,121 | 3,111 | 1,010 |
+| List or external pointer | 3,723 | 3,583 | 140 |
+| Total | 7,844 | 6,694 | 1,150 |
+
+Models read the first four queues in full. For the list queue, models read
+the first 2,940 rows and reviewed ambiguous matches among the rest. The
+remaining clear references to absent figures, tables and other sections
+were screened by pattern. Overlapping review on 310 rows produced one
+disagreement, resolved in favor of retaining a mathematical expression.
+The review retained numerical bounds, sports uses of 次節, names containing
+次 and complete inline enumerations. Each decision is pinned to the owner
+and text. No pattern applies automatically to future unseen material.
+Revision `79575e9` reproduces the original four-queue v1 policy.
 
 The signal records why the example reached the queue. Model review considered
 the complete Japanese text, including sentence endings, missing arguments,
@@ -31,12 +42,12 @@ approval nor factual verification.
 ## Reproduce the review
 
 Run `tools/release_screen.py` on each verified database. Select Japanese
-occurrence alerts in these four queues without a prior hold. Deduplicate
+occurrence alerts in these five queues without a prior hold. Deduplicate
 by source ID and exact Japanese text, then sort by the SHA-256 of UTF-8
 `occurrence-v1/`, source ID, NUL and text concatenated together.
 The packet contains zero-based index, source ID and text triples. Its
 canonical JSON SHA-256 is
-`d50ff0670602967bd4debdaf265a4ca91e75edd7dea14046ffd9f94bad92b7cc`.
+`e71623d7d62704b6e0f15ba3cd9415bb0706d765dba4dd0533b74f7af435f92d`.
 The committed decision array follows this order, storing source ID, text
 SHA-256, signal and hold boolean. It contains no source text.
 
@@ -50,9 +61,9 @@ PYTHONPATH=src python tools/replay_occurrences.py inputs.json \
 ```
 
 The replay checks the packet and every stored signal and binds the
-per-archive impact independently of SQLite file layout. It found 4,447
-matching occurrences, of which 3,352 in 57 archives were held, including
-2,161 Wikipedia and 222 Kyoto occurrences. Those holds affect 223 dependent
+per-archive impact independently of SQLite file layout. It found 8,267
+matching occurrences, of which 7,032 in 57 archives were held, including
+5,626 Wikipedia and 437 Kyoto occurrences. Those holds affect 438 dependent
 translation links. A later revision may have already withheld some links.
 
 ## Make a derived ZIP
