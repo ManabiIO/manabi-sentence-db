@@ -152,9 +152,11 @@ def canonical_document(
 
         record["transformations"].append(WIKIPEDIA_QUALITY_VERSION)
     if manifest["source"]["adapter"] == "kyoto-wikipedia":
+        from .kyoto_wikipedia import REVIEW_TRANSFORMATION
+
         record["transformations"] += [
             "kyoto-final-checked-pairs-v1", "conservative-quotation-exclusion",
-            "kyoto-withhold-check-acknowledgements-v1",
+            "kyoto-withhold-check-acknowledgements-v1", REVIEW_TRANSFORMATION,
         ]
     for field in (
         "published_at",

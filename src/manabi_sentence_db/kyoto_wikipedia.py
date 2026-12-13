@@ -9,12 +9,13 @@ import hashlib
 import io
 import re
 import tarfile
+import unicodedata
 from pathlib import Path
 from urllib.parse import urlencode
 
 from defusedxml.ElementTree import fromstring
 
-from .serialization import DataError, safe_relative
+from .serialization import DataError, parse_json, safe_relative
 from .text import is_complete_sentence
 from .wikimedia import _EXCLUDED_SECTIONS
 
@@ -37,6 +38,38 @@ _SOURCE_DEFECT = re.compile(
     r"(?:原文|日本語|日本文).{0,20}(?:誤字|脱字|誤記|誤り|間違|不完全|文字化け)"
     r"|(?:誤字|脱字|文字化け).{0,15}原文|不完全な文|古文|俳句|和歌|意味解釈が困難"
 )
+
+
+def _reviewed_links(data):
+    links = {}
+    rows = parse_json(data)
+    if not isinstance(rows, list) or not rows:
+        raise DataError("Missing Kyoto link review")
+    for row in rows:
+        if (not isinstance(row, list) or len(row) != 5
+                or not all(isinstance(row[i], str) for i in (0, 2, 3, 4))
+                or not re.fullmatch(r"([A-Z]{3})/\1[0-9]{5}\.xml", row[0])
+                or row[0][:3] not in CATEGORIES
+                or type(row[1]) is not int or row[1] < 1
+                or not all(re.fullmatch("[0-9a-f]{64}", h) for h in row[2:4])
+                or row[4] not in {"missing-year", "reviewed-alignment", "editor-note",
+                                  "untranslated", "historical-source"}):
+            raise DataError("Invalid Kyoto link review")
+        name, number, ja, en, reason = row
+        article = links.setdefault(name, {})
+        if str(number) in article:
+            raise DataError("Duplicate Kyoto link review")
+        article[str(number)] = ja, en, reason
+    return links
+
+
+_REVIEW_DATA = Path(__file__).with_name("kyoto_reviewed_links.json").read_bytes()
+_REVIEW = _reviewed_links(_REVIEW_DATA)
+REVIEW_TRANSFORMATION = "kyoto-link-review-v1:" + hashlib.sha256(_REVIEW_DATA).hexdigest()
+
+
+def _review_hash(text):
+    return hashlib.sha256(unicodedata.normalize("NFC", text.strip()).encode()).hexdigest()
 
 
 def _sentences(node, excluded=False):
@@ -139,6 +172,7 @@ def article_document(data, name, row, source, stats):
     attribution = {"text": credit + "\n" + NOTICE, "url": history}
     translation_rights = source["license"]
     sentences, seen = [], set()
+    pending = _REVIEW.get(name, {}).copy()
     for node, excluded_section in _sentences(root):
         stats["publisher_pairs_seen"] += 1
         identity = node.get("id", "")
@@ -171,18 +205,31 @@ def article_document(data, name, row, source, stats):
         placeholder = translated.strip().casefold() == "ok"
         if placeholder:
             stats["withheld:kyoto-check-acknowledgement"] += 1
+        tag = "translation:check-acknowledgement" if placeholder else "translation:final-checked"
+        flags = []
+        reviewed = pending.pop(identity, None)
+        if reviewed is not None:
+            ja, en, decision = reviewed
+            if (_review_hash(text), _review_hash(translated)) != (ja, en):
+                raise DataError(f"Reviewed Kyoto pair changed: {name} sentence {identity}")
+            stats["withheld:kyoto-" + decision] += 1
+            tag = "translation:withheld-" + decision
+            if decision == "historical-source":
+                flags.append("historical-language")
         sentences.append({
             "native_id": identity, "source_ordinal": ordinal, "text": text,
             "source_range": {"unit": "utterance", "start": ordinal, "end": ordinal + 1},
-            "tags": ["translation:check-acknowledgement" if placeholder else "translation:final-checked"],
-            "content_flags": [],
-            "translations": [] if placeholder else [{
+            "tags": [tag],
+            "content_flags": flags,
+            "translations": [] if placeholder or reviewed is not None else [{
                 "native_id": identity + ":check:1", "language": "en", "text": translated,
                 "source_url": source["homepage"], "license": translation_rights,
                 "attribution": {"text": NOTICE, "url": source["homepage"]},
                 "generation": {"kind": "human", "agent": "NICT"}, "alignment": "human",
             }],
         })
+    if pending:
+        raise DataError(f"Missing reviewed Kyoto pair in {name}")
     checked = any(item["translations"] for item in sentences)
     return {
         "native_id": name, "language": "ja", "title": title, "url": page,

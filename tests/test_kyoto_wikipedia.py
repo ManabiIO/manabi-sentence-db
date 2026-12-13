@@ -371,3 +371,53 @@ def test_only_exact_acknowledgements_are_withheld():
     assert "translation:final-checked" not in article("OK")["tags"]
     original = "OK, there is a large pond in the park."
     assert article(original)["sentences"][0]["translations"][0]["text"] == original
+
+
+@pytest.mark.parametrize("reason", [
+    "missing-year", "reviewed-alignment", "editor-note", "historical-source", "untranslated",
+])
+def test_kyoto_review_is_pair_specific_and_fails_closed(monkeypatch, reason):
+    from manabi_sentence_db import kyoto_wikipedia as kyoto
+
+    name = "CLT/CLT00001.xml"
+    ja, en = "公園は昨年開園した。", "The park opened."
+    pair = (kyoto._review_hash(ja), kyoto._review_hash(en), reason)
+    monkeypatch.setattr(kyoto, "_REVIEW", {name: {"2": pair}})
+    stats = Counter()
+
+    def article(rows, member=name):
+        return article_document(_article(rows), member, _row(), _source(), stats)
+
+    data = [("1", ja, en), ("2", ja, en), ("3", ja, en)]
+    raw = article(data)
+    first, middle, last = raw["sentences"]
+    assert first["translations"] and last["translations"]
+    assert middle["text"] == ja and middle["source_ordinal"] == 1
+    assert middle["translations"] == []
+    assert middle["tags"] == ["translation:withheld-" + reason]
+    assert middle["content_flags"] == (["historical-language"] if reason == "historical-source" else [])
+    assert stats["withheld:kyoto-" + reason] == 1
+    assert "translation:final-checked" not in article(data[1:2])["tags"]
+    assert article(data, "CLT/CLT00002.xml")["sentences"][1]["translations"]
+    with pytest.raises(DataError, match="Missing reviewed"):
+        article(data[:1])
+    for changed in [("公園は先週開園した。", en), (ja, "The park opened last year.")]:
+        with pytest.raises(DataError, match="Reviewed Kyoto pair changed"):
+            article([("2", *changed)])
+
+
+def test_kyoto_review_inventory():
+    import json
+
+    from manabi_sentence_db import kyoto_wikipedia as kyoto
+
+    rows = json.loads(kyoto._REVIEW_DATA)
+    assert Counter(row[4] for row in rows) == {
+        "missing-year": 400, "reviewed-alignment": 129, "editor-note": 6,
+        "historical-source": 39, "untranslated": 3,
+    }
+    one = rows[0]
+    for invalid in ([], [one, one], [one[:-1]], [[one[0], True, *one[2:]]],
+                    [[*one[:2], "wrong", *one[3:]]], [[*one[:4], "unknown"]]):
+        with pytest.raises(DataError):
+            kyoto._reviewed_links(json.dumps(invalid).encode())
