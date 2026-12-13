@@ -99,6 +99,10 @@ def reviewed_pins(documents, prior, approved, tagger):
     A leading conjunction may depend on an earlier original occurrence. Never
     use a new candidate, another revision or a nearby ordinal across a gap.
     """
+    return _reviewed_pins(documents, prior, approved, tagger, eligible)
+
+
+def _reviewed_pins(documents, prior, approved, tagger, qualifies):
     if (prior.get("schema_version") != 3 or prior.get("source_id") != "wikipedia-ja"
             or prior.get("extraction") != TRANSFORMATION
             or sorted(prior["examples"], key=int) != prior["page_ids"]):
@@ -128,7 +132,7 @@ def reviewed_pins(documents, prior, approved, tagger):
                 if item["content_flags"] or key.hex() != expected[i]:
                     raise DataError("Prior occurrence changed")
             elif (item["content_flags"] or key.hex() not in approved
-                  or calendar_hold(text) or not eligible(text, tagger, i - 1 in expected)):
+                  or calendar_hold(text) or not qualifies(text, tagger, i - 1 in expected)):
                 continue
             positions.setdefault(key, []).append((page, i, revision))
         if not seen.issuperset(expected):

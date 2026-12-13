@@ -67,3 +67,39 @@ The merged stream has SHA-256
 `6084edb5169aa137c5e497474d2dd022db39ce9eb32896737cbf21a342a9ea78`.
 The 185,508 distinct hashes across the replacements include overlap
 between cohorts. Never sum per-file distinct counts as a union.
+
+## Staged second review
+
+A second pass verified **6,628 additional distinct Japanese texts** at 6,704
+positions against the 20,499,078-text baseline above. This is a selection
+for a future normalized build. It does not change the archive counts above.
+
+After removing the previous shortlist, earlier review holds and existing
+hashes, model reviewers read all 7,286 candidates. The first 360 were a
+seeded random sample and the next 360 were a disjoint risk-ranked sample.
+Review withheld 29 and 23 respectively. Combining overlapping reviews and
+additional checks withheld 658 unique texts in all. Reasons included
+missing referents, malformed particles, repeated predicates, uncertain
+claims and sensitive technical material. Some cautions were independent
+of the risk score. This score alone cannot decide acceptance.
+
+The selection contains 3,318 glosses, 1,221 modern year pairs, 877 historical
+year pairs, 909 sentences with a conjunction and 303 general introductions.
+For 天正 through 慶応 the screen checks nominal year arithmetic only.
+The diagnostic form can omit an introduction or a parenthetical phrase.
+Pins always refer to the complete original text. A dependent lead requires
+a previously pinned adjacent occurrence in the same revision. Newly
+selected sentences cannot supply that context to each other.
+
+The [review inventory](../tools/wiki-gloss-review.json) binds both decisions
+and the exact old and new selections by SHA-256. Use the extractor and
+dependencies from the previous replay. For each of first, middle, last,
+oct and gap call wiki_gloss_review.replay with the cohort name, original
+adapter stream, preceding replacement pins, matching source manifest and
+tagger. Both October selections use the same snapshot but different prior
+pins. The five replays must preserve all 187,236 prior positions, produce
+193,940 positions in total and add exactly the approved digest set. Check
+the new digests against the frozen baseline before rebuilding. For the
+review order, collect original strings matching either inventory list and
+pass them to wiki_gloss_review.review_order. The seed is
+`gloss-expansion-v1`. The two draws precede the hash-ordered remainder.
