@@ -1,0 +1,70 @@
+{
+  "database_sha256": "7c8ec71914a3dc1f19a36381ee6f48fe8b5ec4898f6045d5e3dc61d1315d0031",
+  "packets": {
+    "age": {
+      "count": 4,
+      "sha256": "a943072f353a1f9f07d38f894bc369e9465d913014dd15403df560510fad6f77",
+      "withheld": 2
+    },
+    "date": {
+      "count": 16,
+      "sha256": "0ca980b259f7d6b1bffbfcea782e5b7fb94f7f0f2f24c29bfc5acb2729b1b65e",
+      "withheld": 9
+    },
+    "editor": {
+      "count": 506,
+      "sha256": "0eb92eeff46a992a4ae7c2a085f5587fc597f7d23f93404d44c20473901bac3b",
+      "withheld": 88
+    },
+    "era": {
+      "count": 20,
+      "sha256": "0ff7c7fe9ca133cb02d52a5022bcfeeb38043a375ee8bd416f18d3101693efb3",
+      "withheld": 16
+    },
+    "nonlatin": {
+      "count": 6,
+      "sha256": "29b0fe228d7254a59989d8cb2705e524fc49ab1196536975ee52f5f592679dea",
+      "withheld": 0
+    },
+    "notes": {
+      "count": 62,
+      "sha256": "db5a1cb8f1f2b4120f2bf7b9da29a99aa54e226449cfa26967477e8947ecc190",
+      "withheld": 9
+    },
+    "numbers": {
+      "count": 54,
+      "sha256": "fa8a0b95a91dfce53a3da339e5fc280473bf67ba9ea1d7a9414bb1d044724b12",
+      "withheld": 34
+    },
+    "random": {
+      "count": 360,
+      "sha256": "dc6320598c3fa0640e0e2329ee2fe376c04db68d620658cc9e726db7316c2738",
+      "withheld": 65
+    },
+    "repeat": {
+      "count": 264,
+      "sha256": "543ac030c010bed7e5d2239e7ede44e599bd4ed1e8e517e5bd8ed782072aec93",
+      "withheld": 158
+    },
+    "same": {
+      "count": 61,
+      "sha256": "b04df7393b27eb5098dcdec54daf74c76df04f0096d08fd2e6f4a94f73c546ae",
+      "withheld": 1
+    },
+    "short": {
+      "count": 516,
+      "sha256": "1d33bbab6b3d47faa5ce693bdeec06ca2f2e95398f5de16e38bcef738e1dea82",
+      "withheld": 11
+    },
+    "tail": {
+      "count": 271,
+      "sha256": "9c83908c9dd6ca56f4fa75ecb78756f283e774c829ed8bb561fc7f6f8d4eab32",
+      "withheld": 61
+    },
+    "years": {
+      "count": 196,
+      "sha256": "887379d860b4bb34c7f0c7c491486dfbf62fd284043045a3586898e1aa7bc567",
+      "withheld": 171
+    }
+  }
+}

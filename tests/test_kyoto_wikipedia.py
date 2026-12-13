@@ -375,6 +375,7 @@ def test_only_exact_acknowledgements_are_withheld():
 
 @pytest.mark.parametrize("reason", [
     "missing-year", "reviewed-alignment", "editor-note", "historical-source", "untranslated",
+    "reviewed-english",
 ])
 def test_kyoto_review_is_pair_specific_and_fails_closed(monkeypatch, reason):
     from manabi_sentence_db import kyoto_wikipedia as kyoto
@@ -413,8 +414,8 @@ def test_kyoto_review_inventory():
 
     rows = json.loads(kyoto._REVIEW_DATA)
     assert Counter(row[4] for row in rows) == {
-        "missing-year": 400, "reviewed-alignment": 129, "editor-note": 6,
-        "historical-source": 39, "untranslated": 3,
+        "missing-year": 464, "reviewed-alignment": 447, "editor-note": 11,
+        "historical-source": 39, "untranslated": 9, "reviewed-english": 232,
     }
     one = rows[0]
     for invalid in ([], [one, one], [one[:-1]], [[one[0], True, *one[2:]]],

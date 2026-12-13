@@ -134,6 +134,39 @@ year discrepancy and six possible omissions. Japanese alert counts did
 not change. Remaining alerts need individual triage. None of these checks
 confers serving approval.
 
+## Further Kyoto translation review
+
+The review of the third build covered 2,336 different translation IDs.
+The deterministic random draw came first, ranked by the SHA-256 of
+`kyoto-after-review-v2:` plus the translation ID. Reviewers withheld 65
+of 360 links (18.1%), including 36 meaning or alignment defects, 28 English
+errors and one editorial instruction. This is a model review of one source.
+It gives cause for further checks before learner use.
+
+Targeted review covered 1,976 additional links and withheld 560. Examples
+include a tenfold error in land revenue, a train schedule ending in
+`[INCOMPLETE TEXT]`, and unrelated English substituted for Japanese verse.
+The signals also caught valid calendar conversions, deliberate repetitions
+and repeated translations of alternate readings. They only select candidates.
+Do not extrapolate the targeted rate to the rest of the source.
+
+All 625 new decisions were matched to the original XML by article, positive
+sentence number and both normalized text digests. Rebuilds apply 1,202
+decisions in total, preserving the Japanese occurrence and withholding only
+that English link. The inventory above still pins the third build.
+
+Replay with the third compiled SQLite file and the version of the review
+table accompanying this report. Each packet digest covers its ordered
+canonical JSON records, each followed by a newline. The tool emits the
+text, identifiers, zero-based packet index and applicable reviewed reason
+to local JSONL. The checked-in report contains only counts and hashes.
+
+```sh
+python tools/kyoto_review.py audited-kyoto/kyoto.sqlite \
+  --sha256 7c8ec71914a3dc1f19a36381ee6f48fe8b5ec4898f6045d5e3dc61d1315d0031 \
+  --verify tools/kyoto-review-20261212.json > kyoto-review.jsonl
+```
+
 ## Replay
 
 Use Python 3.12 or newer with the project dependencies and a fresh local

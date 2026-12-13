@@ -53,7 +53,7 @@ def _reviewed_links(data):
                 or type(row[1]) is not int or row[1] < 1
                 or not all(re.fullmatch("[0-9a-f]{64}", h) for h in row[2:4])
                 or row[4] not in {"missing-year", "reviewed-alignment", "editor-note",
-                                  "untranslated", "historical-source"}):
+                                  "untranslated", "historical-source", "reviewed-english"}):
             raise DataError("Invalid Kyoto link review")
         name, number, ja, en, reason = row
         article = links.setdefault(name, {})
