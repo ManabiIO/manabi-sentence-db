@@ -28,9 +28,9 @@ First credit depends on input order. The following figures use the order in
 | JaQuAD v18 | 86,483 |
 | Rebuilt Kyoto v2.01 | 226,854 |
 
-The archives total 939,618,400 bytes. Counts before cross-archive deduplication
-are 651,563 works, 3,506,653 sentence rows, 3,789,637 occurrences and 313,287
-translations. There were 14,289 occurrences with content flags. Independent
+The archives total 939,561,591 bytes. Counts before cross-archive deduplication
+are 651,563 works, 3,506,653 sentence rows, 3,789,637 occurrences and 312,710
+translations. There were 14,328 occurrences with content flags. Independent
 source occurrences and translations remain in their original archives.
 Never reconstruct a work by joining identities from different snapshots.
 
@@ -51,7 +51,7 @@ remain unreviewed in the source data.
 A second pass checked the XML after a model reviewed 140 possible date
 omissions. The publisher used “OK” as a check acknowledgement in 44 retained
 records. Revision `3396d0b8b6bb6833a2ab4745931b31b78e8475c0` withholds those
-links without using drafts. The inventory pins this second build. All
+links without using drafts. All
 287,797 occurrence identities, Japanese texts, source ordinals and context
 links matched the first replacement. All 287,753 remaining translation rows
 matched exactly. The normalized Japanese table member has the same SHA-256,
@@ -100,12 +100,39 @@ source and text hash and 137 English links by source and both hashes. A pair
 hold cannot affect another rendering or the Japanese text in isolation.
 These holds guide offline review and are independent of serving policy.
 
-The full screen emitted 20,590 occurrence alerts and 2,905 English link
+The second build and 64 other inputs emitted 20,590 occurrence alerts and 2,905 English link
 alerts, including all 481 holds. Of the holds, 222 Japanese and 52 English
 also matched a heuristic. The 308,554 English links screened exclude 4,733
 non-English translations. The date-specific hints routed 49 year discrepancies
 and 407 possible omissions. No automatic correction, approval or deletion was
 applied. A missing alert offers no assurance of quality.
+
+## Third Kyoto build
+
+The inventory now pins the rebuild from `0cbe60b40181e5971516103539c96fbeed50a8e8`.
+The review covered all 412 initial year-omission alerts across sources, all 52
+Kyoto English fields without Latin letters and selected editor-note candidates.
+Five date alerts were false positives, five were acknowledgements and one
+was outside Kyoto. Each exclusion in the
+[review table](../src/manabi_sentence_db/kyoto_reviewed_links.json) binds
+the source, work, sentence position and both texts. Of 577 distinct exclusions,
+400 omit a year, 129 have other reviewed alignment problems, 39 retain
+historical Japanese text, six contain editor notes and three are untranslated.
+One editor note also omitted a year. All 130 Kyoto pair holds are covered.
+
+The compiled SQLite SHA-256 is
+`7c8ec71914a3dc1f19a36381ee6f48fe8b5ec4898f6045d5e3dc61d1315d0031`.
+Integrity, foreign keys and every archive member digest passed. All 287,176
+surviving translations matched row for row. Japanese sentence rows, the
+normalized sentence member digest, occurrence IDs, ordinals, 217,249 links
+and 56,454 gaps matched the second build. Historical language flags were
+added on 39 occurrences. The unchanged Japanese member preserves the union.
+
+Combining the new screen with the 64 unchanged inputs gives 307,977 English
+links, 2,374 translation alerts, seven English holds outside Kyoto, one
+year discrepancy and six possible omissions. Japanese alert counts did
+not change. Remaining alerts need individual triage. None of these checks
+confers serving approval.
 
 ## Replay
 
@@ -113,7 +140,7 @@ Use Python 3.12 or newer with the project dependencies and a fresh local
 output path. Acquire the five tagged releases from this repository and lay
 out their exact assets relative to the input root as listed in the inventory.
 The two further inputs are local normalized artifacts under
-`jaquad-v18/refined-v18.normalized.zip` and `checked-kyoto/kyoto.zip`. The previous
+`jaquad-v18/refined-v18.normalized.zip` and `audited-kyoto/kyoto.zip`. The previous
 binary index and these two artifacts must be supplied separately. Use the
 normal shared producer lease and check free space for one temporary compiled
 archive plus the output. The merge also holds distinct incoming keys in memory.

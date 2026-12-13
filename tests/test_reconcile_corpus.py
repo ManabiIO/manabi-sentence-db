@@ -102,6 +102,6 @@ def test_reference_inventory():
     rows = inventory["archives"]
     assert len(rows) == len({r["sha256"] for r in rows}) == len({r["path"] for r in rows}) == 65
     assert sum(r["counts"]["occurrences"] for r in rows) == 3789637
-    assert sum(r["counts"]["translations"] for r in rows) == 313287
-    assert rows[-1]["counts"]["translations"] == 287753
-    assert sum(r["bytes"] for r in rows) == 939618400
+    assert sum(r["counts"]["translations"] for r in rows) == 312710
+    assert rows[-1]["counts"]["translations"] == 287176
+    assert sum(r["bytes"] for r in rows) == 939561591
