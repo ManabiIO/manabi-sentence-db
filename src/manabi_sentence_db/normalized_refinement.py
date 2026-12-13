@@ -1,4 +1,4 @@
-"""Refine Wikipedia occurrences offline, without expanding bulk text onto disk."""
+"""Refine normalized occurrences offline, without expanding bulk text onto disk."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from pathlib import Path
 
 import zstandard
 
-from . import omission_review, review_sampling, wikipedia_quality
+from . import omission_review, review_sampling, reviewed_occurrences, wikipedia_quality
 from .licenses import validate_rights
 from .normalized import sentence_identity
 from .normalized_database import TABLES, _check_text, _manifest, _provenance, _rows
@@ -35,8 +35,8 @@ _DDL = """
 PRAGMA journal_mode=OFF;
 PRAGMA temp_store=FILE;
 PRAGMA cache_size=-2048;
-CREATE TABLE works(id TEXT PRIMARY KEY, language TEXT, targeted INTEGER);
-CREATE TABLE sentences(id TEXT PRIMARY KEY, language TEXT, rejected INTEGER, reason TEXT);
+CREATE TABLE works(id TEXT PRIMARY KEY, language TEXT, targeted INTEGER, source_id TEXT);
+CREATE TABLE sentences(id TEXT PRIMARY KEY, language TEXT, reason TEXT);
 CREATE TABLE occurrences(id TEXT PRIMARY KEY, sentence_id TEXT, work_id TEXT,
  ordinal INTEGER, previous_id TEXT, next_id TEXT, unit INTEGER, kept INTEGER);
 CREATE UNIQUE INDEX ordinal ON occurrences(work_id,ordinal);
@@ -49,6 +49,8 @@ CREATE TABLE refs(id TEXT PRIMARY KEY);
 
 
 MAX_REFINEMENT_DEPTH = 16
+WIKIPEDIA = "normalized-wikipedia-refinement-v1"
+REVIEWED = "normalized-reviewed-occurrences-v1"
 
 
 def _validate_receipt(receipt, build_id, depth=1):
@@ -61,10 +63,13 @@ def _validate_receipt(receipt, build_id, depth=1):
     if (depth > MAX_REFINEMENT_DEPTH or not isinstance(receipt, dict)
             or set(receipt) not in (required, required | {"parent_receipt", "parent_receipt_sha256"})
             or type(receipt.get("schema_version")) is not int or receipt["schema_version"] != 1
-            or receipt.get("transform") != "normalized-wikipedia-refinement-v1"
+            or receipt.get("transform") not in (WIKIPEDIA, REVIEWED)
             or receipt.get("original_build_id") != build_id):
         raise DataError("Invalid or excessive normalized refinement lineage")
     _identity(receipt.get("policy_version"))
+    if (receipt["transform"] == REVIEWED
+            and receipt["policy_version"] != reviewed_occurrences.POLICY_VERSION):
+        raise DataError("Unknown reviewed occurrence policy")
     for key in ("input_zip_sha256", "input_manifest_sha256", "policy_sha256",
                 "implementation_sha256", "parent_receipt_sha256"):
         if key in receipt:
@@ -122,7 +127,24 @@ def _selected_lineage(manifest, receipt):
 def refine_normalized_wikipedia(archive_path: Path, output: Path, *, progress=None,
                                review_output=None, review_seed="wikipedia-omissions-v1",
                                review_per_reason=20) -> Path:
-    """Apply current Japanese Wikipedia gates; retain independent ownership.
+    """Apply current Japanese Wikipedia gates only."""
+    return _refine(archive_path, output, transform=WIKIPEDIA, progress=progress,
+                   review_output=review_output, review_seed=review_seed,
+                   review_per_reason=review_per_reason)
+
+
+def refine_reviewed_occurrences(archive_path: Path, output: Path, *, progress=None,
+                                review_output=None, review_seed="reviewed-omissions-v1",
+                                review_per_reason=20) -> Path:
+    """Apply only the frozen exact decisions, independently of Wikipedia gates."""
+    return _refine(archive_path, output, transform=REVIEWED, progress=progress,
+                   review_output=review_output, review_seed=review_seed,
+                   review_per_reason=review_per_reason)
+
+
+def _refine(archive_path, output, *, transform, progress, review_output,
+            review_seed, review_per_reason):
+    """Retain independent ownership.
 
     All input rows are hash/count checked and structurally validated before
     publication. SQLite contains identities, ownership and decisions only. Re-read
@@ -147,7 +169,22 @@ def refine_normalized_wikipedia(archive_path: Path, output: Path, *, progress=No
     signature = _signature(archive_path)
     notify("Hashing normalized refinement input")
     input_digest = sha256_file(archive_path)
-    policy_digest = sha256_file(Path(wikipedia_quality.__file__))
+    exact = transform == REVIEWED
+    if exact:
+        policy_version = reviewed_occurrences.POLICY_VERSION
+        policy_files = {reviewed_occurrences.DECISIONS: reviewed_occurrences.DECISIONS_SHA256,
+                        Path(reviewed_occurrences.__file__):
+                            sha256_file(Path(reviewed_occurrences.__file__))}
+        policy_digest = digest_json({p.name: h for p, h in policy_files.items()})
+        holds = reviewed_occurrences.holds_by_digest()
+        sources = {source for owners in holds.values() for source in owners}
+        # Only matching IDs are retained, bounded by the frozen decision set.
+        by_sentence = {}
+    else:
+        policy_version = wikipedia_quality.WIKIPEDIA_QUALITY_VERSION
+        policy_path = Path(wikipedia_quality.__file__)
+        policy_digest = sha256_file(policy_path)
+        policy_files = {policy_path: policy_digest}
     implementation_digest = sha256_file(Path(__file__))
     review_producers = ({Path(module.__file__): sha256_file(Path(module.__file__))
                         for module in (omission_review, review_sampling)}
@@ -173,40 +210,49 @@ def refine_normalized_wikipedia(archive_path: Path, output: Path, *, progress=No
                     with closing(sqlite3.connect(":memory:")) as provenance:
                         provenance.execute("CREATE TABLE metadata(key TEXT PRIMARY KEY,value TEXT)")
                         _provenance(archive, original, provenance)
-                    notify("Validating normalized identities and current Wikipedia policy")
+                    notify(f"Validating normalized identities and {policy_version}")
                     for row in _rows(archive, "works", original):
                         for key in ("id", "source_id", "language", "title"):
                             _identity(row.get(key))
                         validate_rights(row, source_url_key="url")
-                        db.execute("INSERT INTO works VALUES (?,?,?)", (
-                            row["id"], row["language"], row["language"].split("-", 1)[0] == "ja"
-                            and row["source_id"].startswith("wikipedia-")))
+                        source = row["source_id"]
+                        if exact:
+                            targeted = row["language"] == "ja" and source in sources
+                        else:
+                            targeted = (row["language"].split("-", 1)[0] == "ja"
+                                        and source.startswith("wikipedia-"))
+                        db.execute("INSERT INTO works VALUES (?,?,?,?)", (
+                            row["id"], row["language"], targeted, source if exact else None))
                     if selected_lineage is not None:
                         actual = {row[0] for row in db.execute("SELECT id FROM works")}
                         if actual != selected_lineage:
                             raise DataError("Normalized selection work identities differ from input")
                     # Identify targeted ownership before looking at text. Shared text
                     # is assessed once and the decision applies only to those owners.
-                    for row in _rows(archive, "occurrences", original):
-                        if db.execute("SELECT 1 FROM works WHERE id=? AND targeted=1",
-                                      (_identity(row.get("work_id")),)).fetchone():
-                            db.execute("INSERT OR IGNORE INTO targets VALUES (?)",
-                                       (_identity(row.get("sentence_id")),))
+                    if not exact:
+                        for row in _rows(archive, "occurrences", original):
+                            if db.execute("SELECT 1 FROM works WHERE id=? AND targeted=1",
+                                          (_identity(row.get("work_id")),)).fetchone():
+                                db.execute("INSERT OR IGNORE INTO targets VALUES (?)",
+                                           (_identity(row.get("sentence_id")),))
                     for row in _rows(archive, "sentences", original):
                         _identity(row.get("id"))
                         _check_text(row, sentence=True)
-                        reason = (wikipedia_quality.assess_wikipedia_sentence(row["text"])[0]
-                                  if db.execute("SELECT 1 FROM targets WHERE id=?",
-                                                (row["id"],)).fetchone() else None)
-                        db.execute("INSERT INTO sentences VALUES (?,?,?,?)",
-                                   (row["id"], row["language"], reason is not None, reason))
+                        reason = None
+                        if exact:
+                            if row["language"] == "ja" and row["text_sha256"] in holds:
+                                by_sentence[row["id"]] = holds[row["text_sha256"]]
+                        elif db.execute("SELECT 1 FROM targets WHERE id=?", (row["id"],)).fetchone():
+                            reason = wikipedia_quality.assess_wikipedia_sentence(row["text"])[0]
+                        db.execute("INSERT INTO sentences VALUES (?,?,?)",
+                                   (row["id"], row["language"], reason))
                     reasons = Counter()
                     for row in _rows(archive, "occurrences", original):
                         identity, sentence, work = (_identity(row.get(key))
                                                    for key in ("id", "sentence_id", "work_id"))
-                        owner = db.execute("SELECT language,targeted FROM works WHERE id=?",
+                        owner = db.execute("SELECT language,targeted,source_id FROM works WHERE id=?",
                                            (work,)).fetchone()
-                        text = db.execute("SELECT language,rejected,reason FROM sentences WHERE id=?",
+                        text = db.execute("SELECT language,reason FROM sentences WHERE id=?",
                                           (sentence,)).fetchone()
                         if owner is None or text is None or owner[0] != text[0]:
                             raise DataError("Missing normalized reference or mismatched language")
@@ -230,11 +276,14 @@ def refine_normalized_wikipedia(archive_path: Path, output: Path, *, progress=No
                             validate_source_unit(value, fragment)
                             if sentence_identity(owner[0], fragment) != sentence:
                                 raise DataError("Source-unit fragment differs from owned sentence")
-                        kept = not (owner[1] and text[1])
+                        reason = text[1] if owner[1] else None
+                        if exact:
+                            reason = by_sentence.get(sentence, {}).get(owner[2])
+                        kept = reason is None
                         if not kept:
-                            reasons[text[2]] += 1
+                            reasons[reason] += 1
                             if review is not None:
-                                review.add(text[2], sentence, work, archive_path.name)
+                                review.add(reason, sentence, work, archive_path.name)
                         db.execute("INSERT INTO occurrences VALUES (?,?,?,?,?,?,?,?)",
                                    (identity, sentence, work, ordinal, *links, unit, kept))
                     for column, offset in (("previous_id", -1), ("next_id", 1)):
@@ -281,6 +330,11 @@ def refine_normalized_wikipedia(archive_path: Path, output: Path, *, progress=No
                                     keep = not targeted or db.execute(
                                         "SELECT 1 FROM occurrences WHERE work_id=? AND kept=1 LIMIT 1",
                                         (row["id"],)).fetchone()
+                                    if exact and not keep:
+                                        # A pre-existing empty work had no reviewed occurrence.
+                                        keep = not db.execute(
+                                            "SELECT 1 FROM occurrences WHERE work_id=? LIMIT 1",
+                                            (row["id"],)).fetchone()
                                 elif table == "sentences":
                                     keep = db.execute("SELECT 1 FROM occurrences WHERE sentence_id=? "
                                                       "AND kept=1 LIMIT 1", (row["id"],)).fetchone()
@@ -305,10 +359,10 @@ def refine_normalized_wikipedia(archive_path: Path, output: Path, *, progress=No
                                     digests[table].update(data)
                                     counts[table] += 1
                     receipt = {
-                        "schema_version": 1, "transform": "normalized-wikipedia-refinement-v1",
+                        "schema_version": 1, "transform": transform,
                         "input_zip_sha256": input_digest, "original_build_id": original["build_id"],
                         "input_manifest_sha256": hashlib.sha256(canonical_json(original)).hexdigest(),
-                        "policy_version": wikipedia_quality.WIKIPEDIA_QUALITY_VERSION,
+                        "policy_version": policy_version,
                         "policy_sha256": policy_digest,
                         "implementation_sha256": implementation_digest,
                         "input_counts": original["counts"], "output_counts": counts,
@@ -329,7 +383,7 @@ def refine_normalized_wikipedia(archive_path: Path, output: Path, *, progress=No
                         packet = review.packet(binding={
                             "input_zip_sha256": input_digest,
                             "output_zip_sha256": sha256_file(staged),
-                            "policy_version": wikipedia_quality.WIKIPEDIA_QUALITY_VERSION,
+                            "policy_version": policy_version,
                             "policy_sha256": policy_digest,
                             "implementation_sha256": implementation_digest,
                             "review_implementation_sha256": {
@@ -343,7 +397,7 @@ def refine_normalized_wikipedia(archive_path: Path, output: Path, *, progress=No
                             os.fsync(stream.fileno())
                     if _signature(archive_path) != signature or sha256_file(archive_path) != input_digest:
                         raise DataError("Normalized input changed during refinement")
-                    if (sha256_file(Path(wikipedia_quality.__file__)) != policy_digest
+                    if (any(sha256_file(p) != h for p, h in policy_files.items())
                             or sha256_file(Path(__file__)) != implementation_digest
                             or any(sha256_file(path) != digest
                                    for path, digest in review_producers.items())):

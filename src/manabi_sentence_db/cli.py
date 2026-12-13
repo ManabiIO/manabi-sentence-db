@@ -146,16 +146,20 @@ def parser() -> argparse.ArgumentParser:
     normalized_export.add_argument("--source")
     normalized_export.add_argument("--work-selection", type=Path,
                                    help="JSON work allowlist bound to the exact build ID")
-    normalized_refine = commands.add_parser(
-        "refine-normalized-wikipedia", help="Apply current Wikipedia quality gates to a normalized ZIP"
-    )
-    normalized_refine.add_argument("--archive", type=Path, required=True)
-    normalized_refine.add_argument("--output", type=Path, required=True)
-    normalized_refine.add_argument("--progress", action="store_true")
-    normalized_refine.add_argument("--review-output", type=Path,
-                                   help="Fresh sibling .json.zst path for attributed omissions")
-    normalized_refine.add_argument("--review-seed", default="wikipedia-omissions-v1")
-    normalized_refine.add_argument("--review-per-reason", type=int, default=20)
+    for name, description, seed in (
+        ("refine-normalized-wikipedia", "Apply current Wikipedia quality gates to a normalized ZIP",
+         "wikipedia-omissions-v1"),
+        ("refine-reviewed-occurrences", "Apply only frozen Japanese source and text holds to a ZIP",
+         "reviewed-omissions-v1"),
+    ):
+        normalized_refine = commands.add_parser(name, help=description)
+        normalized_refine.add_argument("--archive", type=Path, required=True)
+        normalized_refine.add_argument("--output", type=Path, required=True)
+        normalized_refine.add_argument("--progress", action="store_true")
+        normalized_refine.add_argument("--review-output", type=Path,
+                                       help="Fresh sibling .json.zst path for attributed omissions")
+        normalized_refine.add_argument("--review-seed", default=seed)
+        normalized_refine.add_argument("--review-per-reason", type=int, default=20)
     topic_review = commands.add_parser(
         "review-normalized-topics", help="Prepare a bounded compressed topic review packet"
     )
@@ -487,10 +491,15 @@ def main(argv: list[str] | None = None) -> int:
 
                 print(export_normalized_buckets(args.build, args.output, source_id=args.source,
                                                 works_per_archive=args.works_per_archive))
-            case "refine-normalized-wikipedia":
-                from .normalized_refinement import refine_normalized_wikipedia
+            case "refine-normalized-wikipedia" | "refine-reviewed-occurrences":
+                from .normalized_refinement import (
+                    refine_normalized_wikipedia,
+                    refine_reviewed_occurrences,
+                )
 
-                print(refine_normalized_wikipedia(
+                refine = (refine_reviewed_occurrences if args.command == "refine-reviewed-occurrences"
+                          else refine_normalized_wikipedia)
+                print(refine(
                     args.archive, args.output,
                     review_output=args.review_output, review_seed=args.review_seed,
                     review_per_reason=args.review_per_reason,
