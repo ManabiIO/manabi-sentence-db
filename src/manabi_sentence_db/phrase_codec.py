@@ -18,11 +18,22 @@ def load_models(conn, dictionaries):
     try:
         import _manabi_phrases as codec
     except ImportError as exc:
-        raise DataError("Build the v5 native codec first (see docs/compact-storage.md)") from exc
+        raise DataError("Build the native codec first (see docs/compact-storage.md)") from exc
     models = dict(
-        conn.execute("SELECT k,v FROM meta WHERE k IN ('phrase_book','gap_model','work_templates')")
+        conn.execute(
+            "SELECT k,v FROM meta WHERE k IN ('phrase_book','gap_model','work_templates','stream_model','stream_book')"
+        )
     )
     dictionaries["book"] = (codec.decode, codec.load(zstandard.decompress(models["phrase_book"])))
+    if "stream_book" in models:
+        dictionaries["stream_book"] = (
+            codec.decode,
+            codec.load(zstandard.decompress(models["stream_book"])),
+        )
+    if "stream_model" in models:
+        if not hasattr(codec, "unpack_header"):
+            raise DataError("Rebuild the native codec for compact-serving-v6")
+        dictionaries["streams"] = codec.gap_load(models["stream_model"])
     dictionaries["gaps"] = codec.gap_load(models["gap_model"])
     dictionaries["templates"] = tuple(zstandard.decompress(models["work_templates"]).split(b"\n"))
 

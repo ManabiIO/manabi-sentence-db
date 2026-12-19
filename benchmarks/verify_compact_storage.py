@@ -1,4 +1,4 @@
-"""Check every served record in a compact v3, v4 or v5 repack against its v2 input."""
+"""Check every served record in a compact v3 through v6 repack against its v2 input."""
 
 from __future__ import annotations
 
@@ -26,6 +26,7 @@ from manabi_sentence_db.compact_database import (
 from manabi_sentence_db.compact_terms import unpack_terms
 from manabi_sentence_db.phrase_codec import PHRASE_VERSION
 from manabi_sentence_db.serialization import DataError
+from manabi_sentence_db.stream_codec import STREAM_VERSION
 from manabi_sentence_db.work_templates import restore
 
 
@@ -165,7 +166,7 @@ def verify(before, after, workers):
             expected["work_block_size"] = REFINED_WORK_SIZE
         if (
             a.summary["schema_version"] != SCHEMA_VERSION
-            or version not in (DENSE_VERSION, REFINED_VERSION, PHRASE_VERSION)
+            or version not in (DENSE_VERSION, REFINED_VERSION, PHRASE_VERSION, STREAM_VERSION)
             or b.summary != expected
         ):
             raise DataError("Unexpected versions or corpus metadata")

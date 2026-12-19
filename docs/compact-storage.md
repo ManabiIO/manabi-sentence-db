@@ -1,5 +1,8 @@
 # Compact sentence storage
 
+The [latest v6 build](#v6-storage-and-qualification) uses **3.687 GB** for
+61.2 million sentences. Start there for timings and build instructions.
+
 The v3 repacker takes one immutable `compact-serving-v2` SQLite file built with
 `zstd-postings`. It creates a new file alongside the original. Sentence IDs,
 source ordering, translations, context boundaries, licensing, ordinals, ranking
@@ -410,3 +413,130 @@ ms. A first open loads shared dictionaries and decode tables per process.
 These numbers describe this generation on one Apple Silicon host. As in
 the earlier comparisons, the last two rows measure SQLite citation fetches.
 They exclude the Django I+1 vocabulary index and HTTP request time.
+
+## V6 storage and qualification
+
+**3,686,989,824 bytes** for 61,196,048 sentences, or 60.25 bytes per sentence.
+This saves 2,912,616,448 bytes (44.13%) against the original v2 database
+and 247,889,920 bytes (6.30%) against v5. Another 387,186,688 bytes would
+reach half the original size. The SHA-256 digest is
+`1f04390322db121adc0527e5a278fe9c25e7bee33f437c4c266e97ec27df9a5c`.
+
+| SQLite pages, decimal MB including indexes | v5 | v6 |
+| --- | ---: | ---: |
+| Text including work references | 2,094.56 | 1,947.14 |
+| Frequent terms | 1,006.67 | 935.30 |
+| Rare terms | 359.17 | 327.19 |
+| Metadata and dictionaries | 32.37 | 35.26 |
+| Works, additional occurrences and translations | 441.97 | 441.97 |
+
+### Implementation and experiments
+
+1. [SQLite's B-tree cell layout](https://www.sqlite.org/fileformat2.html#b_tree_pages)
+   determines how much of a long posting remains on a leaf page. V5 had
+   71.2 MB of unused frequent-term leaf space. Pairing large and small
+   local payloads during rowid assignment cut unused space across that
+   table to 1.7 MB. The term index still resolves exact keys and payloads
+   remain byte-identical. The offline packing step holds the frequent
+   postings in memory, about 1 GB of payloads on this generation.
+2. Rare terms separate compressed key suffixes from integer postings.
+   A static range Asymmetric Numeral Systems (rANS) model predicts the
+   width of the next gap from list size and position. Looking up a
+   block's first term skips decoding the suffixes. A miss skips decoding
+   the postings. Otherwise the decoder stops after the requested list.
+3. Eligible blocks store changes in work numbers and ordinals, plus
+   flags predicted from the previous sentence. The model uses four
+   source groups and resets the ordinal at work boundaries. Four 12-bit
+   end positions and four 12-bit character counts replace the former
+   restart directory and frame headers. Wide or non-monotone records can
+   retain the v5 representation. This first trial occupied 3,765,862,400 bytes.
+4. A second trainer ranks adjacent phrase pairs by estimated bit savings.
+   The minimum-cost encoder can still choose individual phrases or literal
+   code units. On 6,500 held-out blocks the phrase payload with v5 headers
+   went from 6,656,022 bytes to 6,244,981 with 200,000 candidate pairs and
+   6,159,310 with 650,000. The latter more than doubled the serialized
+   codebook and increased median isolated group decoding from 2.87 to
+   3.66 microseconds. The final build used 200,000 candidates. It applied
+   the new format to 1,473,381 blocks where it saved space.
+
+### Rebuild
+
+Build a new native module for v6. The same module also supports v5. For
+v2 through v4 it remains optional. Set `stem` as in the v5 instructions.
+NumPy and SentencePiece are build-time dependencies only.
+
+```sh
+mkdir -p build
+native="$PWD/build/compact-v6"
+uv run --locked python -m manabi_sentence_db.build_phrase_codec "$native"
+export PYTHONPATH="$native${PYTHONPATH:+:$PYTHONPATH}"
+stem=data/research/serving-compact-20261216/manabi-contemporary-learner-k80-en
+uv run --locked --with sentencepiece==0.2.3 --with numpy python -m manabi_sentence_db.repack_compact "$stem.v5.sqlite3" "$stem.v6.sqlite3" --streams --workers 6
+uv run --locked python benchmarks/verify_compact_storage.py "$stem.compact.sqlite3" "$stem.v6.sqlite3" --workers 6
+uv run --locked python benchmarks/compact_storage.py --baseline "$stem.compact.sqlite3" --candidate "$stem.v6.sqlite3" --rounds 100
+```
+
+The measured build reused the trained vocabulary and intermediate
+statistics from the experiments. The NumPy pair trainer reproduced the
+experimental codebook byte for byte on that vocabulary. Retraining can
+change the file digest. The reader uses the same mapping policy as v5.
+For the standalone server set `--mmap-mb 2048`. Warm a reader per process
+before switching traffic.
+
+### Results
+
+The initial v6 trial passed the exhaustive comparison to v2. The final file
+passed SQLite integrity and a fresh comparison of every sentence, primary
+work reference and extra occurrence to v2. All 14,101,196 work rows were
+also checked through the native line extractor. All non-text tables and
+metadata other than the added phrase book matched the audited trial byte
+for byte. An additional 3,000 random sentence reads and 500 varied searches
+matched v5.
+
+The following are 100 paired rounds against each archived reader, using the
+same method as v5. The v2 baseline is `6dee9de` and v5 is `4fc9d1b`.
+All result objects matched. V6 improved every measured median and p95
+versus v2. Differences against v5 went both ways. For example, the filtered
+search fresh median rose by 0.085 ms, and the 100-citation median fell by
+0.150 ms. First open and close took 19.72 ms for v5 and 34.99 ms for v6.
+Subsequent opens had medians of 1.038 and 1.068 ms. These connection costs
+are excluded from query timings. The citation workloads exclude the separate
+I+1 API and its vocabulary index.
+
+| Workload | Fresh p50, v2 → v6 (ms) | Fresh p95 | Repeat p50 | Repeat p95 |
+| --- | ---: | ---: | ---: | ---: |
+| japanese | 2.347 → 1.411 | 2.634 → 1.646 | 0.681 → 0.239 | 0.729 → 0.274 |
+| common_term | 3.736 → 1.266 | 4.314 → 1.456 | 2.050 → 0.232 | 2.432 → 0.260 |
+| source | 10.058 → 1.981 | 10.871 → 2.233 | 7.697 → 0.894 | 8.102 → 1.023 |
+| rare | 2.459 → 1.528 | 2.662 → 1.788 | 0.471 → 0.231 | 0.520 → 0.259 |
+| cold_term | 2.773 → 1.776 | 3.086 → 2.059 | 0.304 → 0.160 | 0.348 → 0.189 |
+| common_translation | 12.703 → 2.541 | 13.329 → 2.778 | 11.445 → 1.454 | 11.993 → 1.637 |
+| japanese_inflection | 3.320 → 1.878 | 3.762 → 2.195 | 0.776 → 0.337 | 0.904 → 0.383 |
+| english_phrase | 5.623 → 1.150 | 6.195 → 1.394 | 4.582 → 0.436 | 4.974 → 0.512 |
+| filtered | 18.041 → 7.130 | 19.454 → 7.752 | 14.180 → 5.309 | 14.826 → 5.690 |
+| paging | 10.287 → 5.431 | 11.845 → 6.012 | 2.800 → 1.440 | 3.100 → 1.611 |
+| multiple_terms | 5.593 → 2.487 | 6.017 → 2.811 | 3.596 → 1.153 | 3.857 → 1.341 |
+| exclusion | 2.080 → 1.227 | 2.297 → 1.401 | 0.746 → 0.303 | 0.789 → 0.325 |
+| mixed_language | 4.356 → 1.018 | 4.753 → 1.149 | 3.867 → 0.608 | 4.164 → 0.674 |
+| scattered_reads | 6.558 → 3.508 | 7.170 → 4.023 | 1.324 → 0.275 | 1.507 → 0.301 |
+| primary_citation_hydration | 1.137 → 0.802 | 1.280 → 0.892 | 0.186 → 0.125 | 0.205 → 0.138 |
+| scattered_100_citations | 8.038 → 4.458 | 8.925 → 5.325 | 1.089 → 0.254 | 1.236 → 0.280 |
+
+| Workload | Fresh p50, v5 → v6 (ms) | Fresh p95 | Repeat p50 | Repeat p95 |
+| --- | ---: | ---: | ---: | ---: |
+| japanese | 1.380 → 1.379 | 1.631 → 1.708 | 0.246 → 0.245 | 0.285 → 0.299 |
+| common_term | 1.241 → 1.252 | 1.475 → 1.546 | 0.243 → 0.241 | 0.280 → 0.279 |
+| source | 1.984 → 1.987 | 2.371 → 2.360 | 0.882 → 0.918 | 1.026 → 1.094 |
+| rare | 1.503 → 1.495 | 1.867 → 1.703 | 0.235 → 0.236 | 0.274 → 0.272 |
+| cold_term | 1.793 → 1.768 | 2.195 → 2.060 | 0.163 → 0.161 | 0.188 → 0.187 |
+| common_translation | 2.545 → 2.556 | 2.897 → 2.886 | 1.507 → 1.518 | 1.622 → 1.729 |
+| japanese_inflection | 1.872 → 1.872 | 2.181 → 2.242 | 0.347 → 0.350 | 0.414 → 0.419 |
+| english_phrase | 1.130 → 1.146 | 1.343 → 1.332 | 0.449 → 0.453 | 0.559 → 0.548 |
+| filtered | 7.245 → 7.330 | 7.989 → 8.128 | 5.449 → 5.441 | 5.891 → 5.782 |
+| paging | 5.611 → 5.655 | 6.323 → 6.475 | 1.549 → 1.557 | 1.757 → 1.779 |
+| multiple_terms | 2.627 → 2.606 | 2.951 → 2.962 | 1.258 → 1.260 | 1.351 → 1.376 |
+| exclusion | 1.229 → 1.227 | 1.437 → 1.423 | 0.309 → 0.308 | 0.353 → 0.342 |
+| mixed_language | 1.074 → 1.075 | 1.267 → 1.297 | 0.677 → 0.674 | 0.746 → 0.780 |
+| scattered_reads | 3.570 → 3.510 | 4.188 → 4.029 | 0.313 → 0.284 | 0.345 → 0.318 |
+| primary_citation_hydration | 0.798 → 0.780 | 0.917 → 0.931 | 0.131 → 0.131 | 0.138 → 0.157 |
+| scattered_100_citations | 4.561 → 4.411 | 5.272 → 5.201 | 0.263 → 0.263 | 0.292 → 0.280 |

@@ -55,6 +55,7 @@ from .compact_codec import (
 from .compact_terms import lookup_term
 from .phrase_codec import PHRASE_VERSION, PhraseDecoder, PhraseWorks, PostingDecoder, load_models
 from .serialization import DataError, canonical_json, sha256_file
+from .stream_codec import STREAM_VERSION, RareDecoder, StreamDecoder
 
 SCHEMA_VERSION = "compact-serving-v2"
 TEXT_BLOCK_SIZE = 32
@@ -1608,12 +1609,13 @@ class CompactCorpusReader:
             # by key can pull large dictionary overflow pages into each open.
             meta = dict(self.conn.execute(
                 "SELECT k, v FROM meta WHERE k NOT GLOB 'zdict_*' "
-                "AND k NOT IN ('phrase_book','gap_model','work_templates')"
+                "AND k NOT IN ('phrase_book','gap_model','work_templates','stream_model','stream_book')"
             ))
             if "summary_json" not in meta:
                 raise DataError(f"Compact database missing meta.summary_json: {self.path}")
             self.summary = json.loads(meta["summary_json"].decode("utf-8"))
-            self._phrases = self.summary.get("schema_version") == PHRASE_VERSION
+            self._streams = self.summary.get("schema_version") == STREAM_VERSION
+            self._phrases = self._streams or self.summary.get("schema_version") == PHRASE_VERSION
             if self._phrases and mmap_bytes is None:
                 # Map the text region of immutable generations when supported.
                 # An explicit zero keeps ordinary SQLite page reads.
@@ -1627,6 +1629,7 @@ class CompactCorpusReader:
             )
             if self._refined:
                 self._dctx_text = (
+                    StreamDecoder(dictionaries) if self._streams else
                     PhraseDecoder(dictionaries) if self._phrases
                     else BlockDecoder(dictionaries, "zdict_text")
                 )
@@ -1636,6 +1639,8 @@ class CompactCorpusReader:
                 self._dctx_work = zstandard.ZstdDecompressor(dict_data=dictionaries.get("zdict_work_blocks"))
             self._dctx_tr = zstandard.ZstdDecompressor(dict_data=dictionaries.get("zdict_tr"))
             self._dctx_terms = zstandard.ZstdDecompressor(dict_data=dictionaries.get("zdict_term_blocks"))
+            if self._streams:
+                self._dctx_terms = RareDecoder(dictionaries, self._dctx_terms)
             self._dctx_plain = zstandard.ZstdDecompressor()
             self._templates = dictionaries.get("templates")
             self._dctx_postings = (
@@ -1902,10 +1907,12 @@ class CompactCorpusReader:
         ).fetchone()
         if blk is None:
             return None
-        raw = self._dctx_terms.decompress(blk[0])
         key = term.encode("utf-8")
+        if not self._streams:
+            raw = self._dctx_terms.decompress(blk[0])
         if self._refined:
-            result = lookup_term(blk[1], raw, key)
+            result = (self._dctx_terms.lookup(blk[1], blk[0], key) if self._streams
+                      else lookup_term(blk[1], raw, key))
             # Only retain actual cold hits, at most 128 IDs each.
             if result is not None:
                 self._cold_lru[term] = result
@@ -2310,7 +2317,7 @@ def verify_compact_database(
             ).fetchone()
             meta_schema = schema_row[0].decode("utf-8") if schema_row else None
             summary_schema = reader.summary.get("schema_version")
-            supported = (SCHEMA_VERSION, DENSE_VERSION, REFINED_VERSION, PHRASE_VERSION)
+            supported = (SCHEMA_VERSION, DENSE_VERSION, REFINED_VERSION, PHRASE_VERSION, STREAM_VERSION)
             if meta_schema != summary_schema or meta_schema not in supported:
                 raise DataError(
                     f"Unsupported schema_version: meta={meta_schema!r}, summary={summary_schema!r} "

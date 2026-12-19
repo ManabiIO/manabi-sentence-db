@@ -1114,6 +1114,13 @@ def test_v5_roundtrip(tmp_path, phrase_codec):
     repack(v2, v3, workers=1)
     repack(v3, v4, workers=1, refine=True)
     assert repack(v4, v5, workers=1, phrases=True)["schema_version"] == "compact-serving-v5"
+    v6 = tmp_path / "v6"
+    assert repack(v5, v6, workers=1, streams=True)["schema_version"] == "compact-serving-v6"
+    with CompactCorpusReader(v5) as old, CompactCorpusReader(v6) as new:
+        assert new.conn.execute("pragma user_version").fetchone()[0] == 106
+        for sid in range(old.summary["counts"]["sentences"]):
+            assert old.get_sentence(sid) == new.get_sentence(sid)
+        assert old.search("パン") == new.search("パン")
     with pytest.raises(FileExistsError):
         repack(v4, v5, phrases=True)
     with CompactCorpusReader(v4) as old, CompactCorpusReader(v5, mmap_bytes=0) as new:
@@ -1218,3 +1225,76 @@ def test_work_templates_only_replace_exact_matches():
     row[-1] = "different"
     changed = canonical_json(row)
     assert _pack(changed, templates, ids) == changed
+
+
+def test_stream_fields_and_restarts(phrase_codec):
+    import struct
+
+    from manabi_sentence_db.compact_codec import DenseBlock, pack_block
+    from manabi_sentence_db.pack_phrases import codes, split_block
+    from manabi_sentence_db.stream_codec import StreamRows, _short_groups
+
+    codec = phrase_codec
+    model = codec.gap_load(struct.pack("<32H", *range(128, 4097, 128)) * 32)
+    entries = [(4, i, (i % 16) * 300, f"今日は第{i}回😀") for i in range(32)]
+    works = [250000 + (i // 16) * 300 for i in range(32)]
+    head, text = split_block(pack_block(entries, works))
+    packed = codec.pack_header(model, head)
+    assert packed
+    assert codec.unpack_header(model, head[9:10] + head[1:4] + packed) == head
+    assert codec.pack_header(model, head[:9] + b"\xff" + head[10:]) is None
+    entries[0] = (4, 0, 2**40, "大")
+    wide, _ = split_block(pack_block(entries, works))
+    assert codec.pack_header(model, wide) is None
+    entries[0] = (4, 0, 0, "今日は第0回😀")
+    with pytest.raises(ValueError):
+        codec.unpack_header(model, packed[:4])
+    book = codec.load(codes({b"": 1, b"\n\0": 4, "今日".encode("utf-16le"): 8}), True)
+    groups = _short_groups(codec.encode(book, text))
+    result = DenseBlock(head, StreamRows((codec.decode, book), groups))
+    assert result[-1] == entries[-1]
+    assert list(result) == entries
+    with pytest.raises(ValueError):
+        codec.decode(book, groups[:-1], 3)
+
+
+def test_stream_rare_selective_lookup(phrase_codec):
+    import struct
+
+    from manabi_sentence_db.compact_database import _encode_varints
+    from manabi_sentence_db.compact_terms import pack_terms
+    from manabi_sentence_db.stream_codec import RareDecoder, _parts
+
+    model = phrase_codec.gap_load(struct.pack("<32H", *range(128, 4097, 128)) * 32)
+    words = ["京都", "京都府", "京都市"]
+    ids = [[0], [1100, 17000000], list(range(1, 129))]
+    raw = bytearray()
+    for key, values in zip(words, ids, strict=True):
+        payload = b"\0" + _encode_varints(values)
+        raw.extend(
+            struct.pack("<HII", len(key.encode()), len(values), len(payload))
+            + key.encode()
+            + payload
+        )
+    block = pack_terms(words[0], bytes(raw))
+    keys, lists = _parts(block)
+    k = zstandard.compress(keys)
+    blob = struct.pack("<BH", len(words), len(k)) + k + phrase_codec.pack_lists(model, lists)
+    decoder = RareDecoder({"streams": model}, zstandard.ZstdDecompressor())
+    assert decoder.decompress(blob) == block
+    for key, values in zip(words, ids, strict=True):
+        assert decoder.lookup(words[0], blob, key.encode()) == (
+            len(values),
+            b"\0" + _encode_varints(values),
+        )
+    assert decoder.lookup(words[0], blob, "京都駅".encode()) is None
+    with pytest.raises(ValueError):
+        decoder.decompress(blob[:-2])
+
+
+def test_page_packing_preserves_every_record():
+    from manabi_sentence_db.stream_codec import _packed_rows
+
+    rng = random.Random(88)
+    rows = [(f"語{i}", i + 129, bytes(rng.randint(10, 65000))) for i in range(450)]
+    assert sorted(_packed_rows(rows)) == sorted(rows)

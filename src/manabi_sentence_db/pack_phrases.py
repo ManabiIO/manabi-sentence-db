@@ -96,6 +96,10 @@ def gap_model(reader):
                 gap = b - a
                 counts[avg.bit_length() - 5][gap.bit_length() - 1] += 1
                 avg += gap - (avg >> 4)
+    return distribution(counts)
+
+
+def distribution(counts):
     raw = bytearray()
     for row in counts:
         n = sum(row)
@@ -171,7 +175,7 @@ def codes(freq):
     return b"".join(bytes((bits, len(w) // 2)) + w for bits, w in pairs)
 
 
-def train(reader, workers):
+def train(reader, workers, *, merge=False):
     """Train a phrase vocabulary from the source. Only the resulting canonical
     codes ship in the database. SentencePiece is an offline dependency.
     """
@@ -210,6 +214,8 @@ def train(reader, workers):
         hard_vocab_limit=False,
     )
     model = sp.SentencePieceProcessor(model_proto=stream.getvalue())
+    if merge:
+        return _merge_frequent_pairs(model, train, workers)
     counts = Counter()
     for i in range(0, min(30000, len(train)), 1000):
         for ids in model.encode(list(lines(train[i : i + 1000])), num_threads=workers):
@@ -233,3 +239,57 @@ def write_phrases(db, reader, workers):
     for table in ("term_blocks", "occurrence_blocks", "translations"):
         db.execute(f"INSERT INTO {table} SELECT * FROM old.{table}")
     write_postings(db, reader)
+
+
+def _merge_frequent_pairs(model, blocks, workers):
+    """Rank phrase pairs by how many bits a joint code could save.
+
+    Use NumPy only at build time to count pairs without a Python dictionary
+    of millions of tuples. The actual encoder still uses minimum-bit parsing
+    and may select either individual phrase, the merged phrase or literals.
+    """
+    from collections import Counter
+
+    import numpy as np
+
+    vocab = [
+        model.id_to_piece(i).replace("▁", " ").encode("utf-16le")
+        for i in range(model.get_piece_size())
+    ]
+    chunks = []
+    for i in range(0, len(blocks), 500):
+        lines = [text.decode("utf-16le") for text in blocks[i : i + 500]]
+        ids = model.encode(lines, num_threads=workers)
+        chunks.append(np.array([n for row in ids for n in (*row, 0)], dtype=np.uint32))
+    ids = np.concatenate(chunks)
+    counts = np.bincount(ids, minlength=len(vocab))
+    before, after = ids[:-1], ids[1:]
+    valid = (before >= 3) & (after >= 3)
+    pairs = (before[valid].astype(np.uint64) << 32) | after[valid]
+    unique, n = np.unique(pairs, return_counts=True)
+    mask = n >= 3
+    keys, n = unique[mask], n[mask]
+    first = keys >> 32
+    second = keys & 0xFFFFFFFF
+    gain = np.log2(n.astype(float) * len(pairs) / (counts[first] * counts[second]))
+    order = np.lexsort((keys, n * (gain - 1.5)))[::-1]
+    freq = Counter({vocab[i]: int(counts[i]) for i in range(3, len(vocab)) if counts[i]})
+    merged = 0
+    for index in order:
+        if gain[index] <= 2:
+            continue
+        merged += 1
+        if merged > 200000:
+            break
+        x, y = vocab[first[index]], vocab[second[index]]
+        if x + y in freq:
+            continue
+        weight = min(freq[x] * 0.6, freq[y] * 0.6, int(n[index]))
+        if weight > 1:
+            amount = int(weight)
+            freq[x + y] = amount
+            freq[x] -= amount
+            freq[y] -= amount
+    freq[b""] = 2000
+    freq[b"\n\0"] = len(blocks) * 32
+    return codes(freq)

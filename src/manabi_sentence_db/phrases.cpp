@@ -203,13 +203,26 @@ struct Book {
         directory.insert(directory.end(), data.begin(), data.end());
         return directory;
     }
-    PyObject *decode(const Byte *p, size_t n) const {
-        check(n >= 4);
-        U bytes = word(p) | (word(p + 2) << 16);
+    PyObject *decode(const Byte *p, size_t n, int group) const {
+        U bytes;
+        if (group == -1) {
+            check(n >= 4);
+            bytes = word(p) | (word(p + 2) << 16);
+            p += 4;
+            n -= 4;
+        } else {
+            // Each v6 entry holds a 12-bit end and a 12-bit UTF-16 length.
+            check(n >= 12 && group >= 0 && group < 4);
+            auto entry = p + 3 * group;
+            U start = group ? word(entry - 3) & 4095 : 0;
+            U end = word(entry) & 4095;
+            check(start <= end && end <= n - 12 && (word(p + 9) & 4095) == n - 12);
+            bytes = word(entry + 1) >> 4;
+            p += 12 + start;
+            n = end - start;
+        }
         check(bytes <= 4 * 1024 * 1024);
         bytes *= 2;
-        p += 4;
-        n -= 4;
         const Byte *end = p + n;
         uint64_t acc = 0;
         int have = 0;
@@ -295,7 +308,8 @@ template <bool encode> PyObject *transform(PyObject *, PyObject *args) {
     const Byte *p;
     Py_ssize_t n;
     PyObject *model;
-    if (!PyArg_ParseTuple(args, "Oy#", &model, &p, &n))
+    int group = -1;
+    if (!PyArg_ParseTuple(args, encode ? "Oy#" : "Oy#|i", &model, &p, &n, &group))
         return nullptr;
     auto b = static_cast<Book *>(PyCapsule_GetPointer(model, name));
     if (!b)
@@ -313,7 +327,7 @@ template <bool encode> PyObject *transform(PyObject *, PyObject *args) {
             PyEval_RestoreThread(saved);
             return PyBytes_FromStringAndSize((char *)data.data(), data.size());
         } else
-            return b->decode(p, n);
+            return b->decode(p, n, group);
     } catch (const std::exception &ex) {
         return PyErr_Format(PyExc_ValueError, "%s", ex.what());
     }
@@ -509,7 +523,13 @@ PyObject *work_line(PyObject *, PyObject *args) {
     }
     return PyErr_Format(PyExc_ValueError, "Missing compact work row");
 }
-PyMethodDef methods[] = {{"work_line", work_line, METH_VARARGS, nullptr},
+#include "compact_streams.hpp"
+
+PyMethodDef methods[] = {{"pack_header", stream<pack_header>, METH_VARARGS, nullptr},
+                         {"unpack_header", stream<unpack_header>, METH_VARARGS, nullptr},
+                         {"pack_lists", stream<pack_lists>, METH_VARARGS, nullptr},
+                         {"unpack_lists", stream<unpack_lists>, METH_VARARGS, nullptr},
+                         {"work_line", work_line, METH_VARARGS, nullptr},
                          {"gap_load", gap_load, METH_VARARGS, nullptr},
                          {"encode_gaps", encode_gaps, METH_VARARGS, nullptr},
                          {"decode_gaps", decode_gaps, METH_VARARGS, nullptr},

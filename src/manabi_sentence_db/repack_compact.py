@@ -1,4 +1,4 @@
-"""Repack an immutable zstd-postings bundle by one generation (v2 through v5)."""
+"""Repack an immutable zstd-postings bundle by one generation (v2 through v6)."""
 
 from __future__ import annotations
 
@@ -36,6 +36,7 @@ from .compact_database import (
 )
 from .phrase_codec import PHRASE_VERSION
 from .serialization import DataError, canonical_json
+from .stream_codec import STREAM_VERSION
 
 _BATCH = 512
 _DICT_BYTES = 4 * 1024**2
@@ -196,8 +197,13 @@ def _copy_payloads(db, reader, workers):
 
 
 def _prepare_output(db, reader, version):
-    refined = version in (REFINED_VERSION, PHRASE_VERSION)
-    user_version = {DENSE_VERSION: 103, REFINED_VERSION: 104, PHRASE_VERSION: 105}[version]
+    refined = version in (REFINED_VERSION, PHRASE_VERSION, STREAM_VERSION)
+    user_version = {
+        DENSE_VERSION: 103,
+        REFINED_VERSION: 104,
+        PHRASE_VERSION: 105,
+        STREAM_VERSION: 106,
+    }[version]
     db.executescript(f"""
         PRAGMA page_size=32768;
         PRAGMA user_version={user_version};
@@ -274,8 +280,9 @@ def repack(
     level: int = 13,
     refine: bool = False,
     phrases: bool = False,
+    streams: bool = False,
 ) -> dict:
-    if refine and phrases:
+    if sum((refine, phrases, streams)) > 1:
         raise DataError("Choose one conversion per invocation")
     if workers < 1 or not 1 <= level <= 19:
         raise DataError("Expected positive worker count and compression level 1–19")
@@ -290,7 +297,14 @@ def repack(
             CompactCorpusReader(source) as reader,
             closing(sqlite3.connect(stage.as_uri(), uri=True)) as db,
         ):
-            if phrases:
+            if streams:
+                if reader.summary.get("schema_version") != PHRASE_VERSION:
+                    raise DataError("Stream conversion requires compact-serving-v5")
+                from .stream_codec import write_streams
+
+                _prepare_output(db, reader, STREAM_VERSION)
+                write_streams(db, reader, workers)
+            elif phrases:
                 if reader.summary.get("schema_version") != REFINED_VERSION:
                     raise DataError("Phrase conversion requires compact-serving-v4")
                 from .pack_phrases import write_phrases
@@ -325,6 +339,9 @@ def main():
     )
     parser.add_argument(
         "--phrases", action="store_true", help="Convert v4 to v5 using the native codec"
+    )
+    parser.add_argument(
+        "--streams", action="store_true", help="Convert v5 to v6 using the native codec"
     )
     args = parser.parse_args()
     print(json.dumps(repack(**vars(args)), indent=2))
