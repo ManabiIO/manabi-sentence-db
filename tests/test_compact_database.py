@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import random
 import sqlite3
 import zipfile
 from pathlib import Path
@@ -805,8 +806,151 @@ def test_compact_database_chunked_posting_max_sid_and_disjoint_range(tmp_path):
         assert disjoint["total_estimate"] == 0
         assert disjoint["results"] == []
 
+    from manabi_sentence_db.repack_compact import repack
+
+    dense = tmp_path / "chunked.v3.sqlite3"
+    repack(out_db, dense, workers=2)
+    with CompactCorpusReader(out_db) as a, CompactCorpusReader(dense) as b:
+        assert b.conn.execute("SELECT length(v) FROM meta WHERE k='zdict_text'").fetchone()[0]
+        for sid in (0, 4, 5, 31, 32, 255, 256, 4095, 4096, n_early + n_late - 1):
+            assert a.get_sentence(sid) == b.get_sentence(sid)
+        assert b.search_with_meta("図書館", source_id="tatoeba-ja", limit=10) == early_res
+        assert b.search_with_meta("解説", source_id="tatoeba-ja", limit=10) == disjoint
+        assert a.search("図書館", offset=4096) == b.search("図書館", offset=4096)
 
 
+def test_repack_serving_parity_and_no_clobber(tmp_path: Path):
+    from manabi_sentence_db.repack_compact import repack
+
+    v2 = tmp_path / "v2.sqlite3"
+    v3 = tmp_path / "v3.sqlite3"
+    build_compact_database(_sample_archives(tmp_path), v2, fts_mode="zstd-postings")
+    original = v2.read_bytes()
+    receipt = repack(v2, v3, workers=1)
+    assert v2.read_bytes() == original
+    assert receipt["schema_version"] == "compact-serving-v3"
+    assert receipt["sha256"] == hashlib.sha256(v3.read_bytes()).hexdigest()
+    assert receipt["sampled_ok"] == 4
+    with CompactCorpusReader(v2) as a, CompactCorpusReader(v3) as b:
+        assert a.summary["counts"] == b.summary["counts"]
+        for sid in range(4):
+            assert a.get_sentence(sid) == b.get_sentence(sid)
+        queries = ["パン", "食べます", "パン en:bread", "日本", "パン -メロンパン"]
+        assert a.search_many(queries) == b.search_many(queries)
+        assert not b.conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='work_starts'"
+        ).fetchone()
+        queries = []
+        b.conn.set_trace_callback(queries.append)
+        b.get_sentence(2)
+        assert not any("translations" in sql or "occurrence_blocks" in sql for sql in queries)
+
+    with pytest.raises(FileExistsError):
+        repack(v2, v3)
+    with pytest.raises(FileExistsError):
+        repack(v2, v2)
+    link = tmp_path / "dangling"
+    link.symlink_to(tmp_path / "unused")
+    with pytest.raises(FileExistsError):
+        repack(v2, link)
+    with pytest.raises(DataError, match="compact-serving-v2"):
+        repack(v3, tmp_path / "unpublished")
+    assert not (tmp_path / "unpublished").exists()
 
 
+def test_dense_codec_wide_values_non_bmp_and_repeated_works():
+    from manabi_sentence_db.compact_codec import DenseBlock, pack_block, pack_pairs, unpack_pairs
 
+    entries = [(0, 1, 42, "𠮷野家🍵"), (255, 17, 2**40, "A\u010a🙂")]
+    works = [1, 2**34]
+    block = DenseBlock(pack_block(entries, works))
+    assert len(block) == 2
+    assert block[-1] == entries[1]
+    assert [block[i] for i in range(2)] == entries
+    assert [block.work_num(i) for i in range(2)] == works
+    pairs = [[0, 999], [127, 0], [127, 1], [2**34, 2**40]]
+    assert unpack_pairs(pack_pairs(pairs)) == [tuple(row) for row in pairs]
+    with pytest.raises(DataError):
+        pack_pairs([[10, 0], [9, 1]])
+    with pytest.raises(DataError):
+        unpack_pairs(b"\x01\x80")
+
+
+def test_large_hot_posting_reads_ranges_and_closes_handles(tmp_path: Path):
+    from contextlib import ExitStack
+
+    from manabi_sentence_db.compact_database import (
+        _ChunkedPostingMembership,
+        _iter_posting_chunks,
+        _pack_posting_blob,
+    )
+    from manabi_sentence_db.repack_compact import repack
+
+    v2, v3 = tmp_path / "v2", tmp_path / "v3"
+    build_compact_database(_sample_archives(tmp_path), v2, fts_mode="zstd-postings")
+    sids = sorted(random.Random(1).sample(range(60_000_000), 30_000))
+    blob = _pack_posting_blob(sids, zstandard.ZstdCompressor())
+    assert len(blob) > 32768
+    conn = sqlite3.connect(v2)
+    try:
+        conn.execute("INSERT INTO hot_postings VALUES (?,?,?)", ("大規模", len(sids), blob))
+        conn.commit()
+    finally:
+        conn.close()
+    repack(v2, v3, workers=1)
+    with CompactCorpusReader(v3) as reader:
+        with ExitStack() as handles:
+            df, stream = reader._lookup_posting("大規模", handles)
+            assert df == len(sids)
+            assert isinstance(stream, sqlite3.Blob)
+            membership = _ChunkedPostingMembership(stream, reader._dctx_plain)
+            assert membership.last_sid() == sids[-1]
+            assert sids[9321] in membership
+            chunks = _iter_posting_chunks(stream, reader._dctx_plain)
+            assert [sid for chunk in chunks for sid in chunk] == sids
+        with pytest.raises(sqlite3.ProgrammingError):
+            stream.read()
+
+
+def test_occurrence_block_boundaries():
+    from manabi_sentence_db.compact_codec import (
+        OCCURRENCE_BLOCK_SIZE,
+        occurrence_pairs,
+        pack_occurrences,
+        pack_pairs,
+    )
+
+    n = OCCURRENCE_BLOCK_SIZE
+    rows = {sid: pack_pairs([[sid, sid + 1]]) for sid in (0, n - 1, n, n + 1, 3 * n)}
+    blocks = dict(pack_occurrences(rows))
+    assert set(blocks) == {0, 1, 3}
+    for sid in rows:
+        assert occurrence_pairs(blocks[sid // n], sid % n) == [(sid, sid + 1)]
+    with pytest.raises(DataError):
+        occurrence_pairs(blocks[0], 3)
+
+
+def test_dense_work_lines_and_contiguous_postings():
+    from manabi_sentence_db.compact_database import (
+        POSTING_CHUNK_SIZE,
+        _ChunkedPostingMembership,
+        _pack_posting_blob,
+        _WorkLines,
+    )
+
+    lines = _WorkLines("一\n二\n三".encode())
+    assert lines[2] == "三"
+    assert lines.decoded == {2: "三"}
+    assert lines[0] == "一"
+    assert lines[1] == "二"
+    with pytest.raises(DataError):
+        lines[3]
+
+    start = 123
+    end = start + POSTING_CHUNK_SIZE
+    blob = _pack_posting_blob(list(range(start, end + 1)) + [end + 2], zstandard.ZstdCompressor())
+    check = _ChunkedPostingMembership(blob, zstandard.ZstdDecompressor())
+    assert start - 1 not in check
+    assert start in check and end - 1 in check
+    assert check._cache == {0: range(start, end)}
+    assert end in check and end + 1 not in check and end + 2 in check

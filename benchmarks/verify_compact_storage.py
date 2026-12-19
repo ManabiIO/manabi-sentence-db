@@ -1,0 +1,148 @@
+"""Check every served record in a compact v3 repack against its v2 input."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
+
+from manabi_sentence_db.compact_codec import (
+    DENSE_VERSION,
+    OCCURRENCE_BLOCK_SIZE,
+    DenseBlock,
+    occurrence_pairs,
+)
+from manabi_sentence_db.compact_database import (
+    FLAG_HAS_MULTI,
+    SCHEMA_VERSION,
+    TEXT_BLOCK_SIZE,
+    CompactCorpusReader,
+    _unpack_text_block,
+)
+from manabi_sentence_db.serialization import DataError
+
+
+def _check_span(args):
+    before, after, lo, hi = args
+    first, end = lo * TEXT_BLOCK_SIZE, hi * TEXT_BLOCK_SIZE
+    with CompactCorpusReader(before) as a, CompactCorpusReader(after) as b:
+        sql = a.conn.execute
+        starts = iter(
+            sql(
+                "SELECT start_sid,work_num FROM work_starts WHERE start_sid>=? AND start_sid<? "
+                "ORDER BY start_sid",
+                (first, end),
+            )
+        )
+        next_start, next_work = next(starts, (end, None))
+        active = None
+        if next_start > first:
+            active = sql(
+                "SELECT work_num FROM work_starts WHERE start_sid<? "
+                "ORDER BY start_sid DESC LIMIT 1",
+                (first,),
+            ).fetchone()[0]
+        extras = iter(
+            sql(
+                "SELECT sid,zblob FROM multi_occurrences WHERE sid>=? AND sid<? ORDER BY sid",
+                (first, end),
+            )
+        )
+        next_extra, payload = next(extras, (end, None))
+        statement = (
+            "SELECT block_id,zblob FROM text_blocks WHERE block_id>=? AND block_id<? "
+            "ORDER BY block_id"
+        )
+        rows_a = sql(statement, (lo, hi))
+        rows_b = b.conn.execute(statement, (lo, hi))
+        raw = b""
+        current = None
+        count = extra_count = 0
+        for expected, (bid, old), (new_bid, new) in zip(range(lo, hi), rows_a, rows_b, strict=True):
+            if expected != bid or new_bid != bid:
+                raise DataError(f"Block identity mismatch at {expected}")
+            original = _unpack_text_block(a._dctx_text.decompress(old))
+            dense = DenseBlock(b._dctx_text.decompress(new))
+            if len(original) != len(dense):
+                raise DataError(f"Block length mismatch at {bid}")
+            count += len(original)
+            for slot, (source, flags, ordinal, text) in enumerate(original):
+                sid = bid * TEXT_BLOCK_SIZE + slot
+                if sid == next_start:
+                    active = next_work
+                    next_start, next_work = next(starts, (end, None))
+                flags &= ~FLAG_HAS_MULTI
+                if sid == next_extra:
+                    flags |= FLAG_HAS_MULTI
+                    block, offset = divmod(sid, OCCURRENCE_BLOCK_SIZE)
+                    if block != current:
+                        row = b.conn.execute(
+                            "SELECT zblob FROM occurrence_blocks WHERE block_id=?", (block,)
+                        ).fetchone()
+                        raw = b._dctx_plain.decompress(row[0])
+                        current = block
+                    pairs = occurrence_pairs(raw, offset)
+                    if [list(p) for p in pairs] != json.loads(a._dctx_plain.decompress(payload)):
+                        raise DataError(f"Extra citations differ at {sid}")
+                    extra_count += len(pairs)
+                    next_extra, payload = next(extras, (end, None))
+                if dense[slot] != (source, flags, ordinal, text) or dense.work_num(slot) != active:
+                    raise DataError(f"Sentence or work differs at {sid}")
+        if next_extra != end or next_start != end:
+            raise DataError("Trailing citation in input")
+        return count, extra_count
+
+
+def _compare_tables(a, b):
+    for table, key, decoder in (
+        ("licenses", "license_num", None),
+        ("sources", "source_num", None),
+        ("translations", "sid", "_dctx_tr"),
+        ("work_blocks", "block_id", "_dctx_work"),
+        ("term_blocks", "first_term", "_dctx_terms"),
+        ("hot_postings", "term", None),
+    ):
+        statement = f"SELECT * FROM {table} ORDER BY {key}"
+        rows = 0
+        for left, right in zip(a.conn.execute(statement), b.conn.execute(statement), strict=True):
+            if decoder:
+                left = left[0], getattr(a, decoder).decompress(left[1])
+                right = right[0], getattr(b, decoder).decompress(right[1])
+            if left != right:
+                raise DataError(f"Mismatch in {table} at {left[0]!r}")
+            rows += 1
+        print(f"{table}: {rows:,} rows match", flush=True)
+
+
+def verify(before, after, workers):
+    with CompactCorpusReader(before) as a, CompactCorpusReader(after) as b:
+        if a.summary["schema_version"] != SCHEMA_VERSION or b.summary != dict(
+            a.summary, schema_version=DENSE_VERSION
+        ):
+            raise DataError("Unexpected versions or corpus metadata")
+        counts = a.summary["counts"]
+        blocks = (counts["sentences"] + TEXT_BLOCK_SIZE - 1) // TEXT_BLOCK_SIZE
+        span = (blocks + workers - 1) // workers
+        tasks = [(before, after, lo, min(lo + span, blocks)) for lo in range(0, blocks, span)]
+        with ProcessPoolExecutor(workers) as pool:
+            totals = list(pool.map(_check_span, tasks))
+        if (
+            sum(n for n, _ in totals) != counts["sentences"]
+            or sum(n for _, n in totals) != counts["multi_occurrences"]
+        ):
+            raise DataError("Sentence or citation counts differ")
+        print(
+            f"{counts['sentences']:,} sentences and {counts['multi_occurrences']:,} "
+            "extra occurrences match",
+            flush=True,
+        )
+        _compare_tables(a, b)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("before", type=Path)
+    parser.add_argument("after", type=Path)
+    parser.add_argument("--workers", type=int, default=2)
+    verify(**vars(parser.parse_args()))

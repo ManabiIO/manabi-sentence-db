@@ -29,11 +29,12 @@ import re
 import sqlite3
 import struct
 import tempfile
+import threading
 import zipfile
 from array import array
 from bisect import bisect_right
 from collections import Counter, OrderedDict
-from contextlib import closing
+from contextlib import ExitStack, closing
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
@@ -41,6 +42,7 @@ from urllib.parse import quote, urlencode
 
 import zstandard
 
+from .compact_codec import DENSE_VERSION, OCCURRENCE_BLOCK_SIZE, DenseBlock, occurrence_pairs
 from .serialization import DataError, canonical_json, sha256_file
 
 SCHEMA_VERSION = "compact-serving-v2"
@@ -446,19 +448,20 @@ def _pack_posting_blob(sids, cctx: zstandard.ZstdCompressor) -> bytes:
     return struct.pack("<BH", 1, len(chunks)) + bytes(meta) + b"".join(chunks)
 
 
-def _parse_posting_index(blob: bytes) -> tuple[bool, list[tuple[int, int, int, bool]]]:
+def _parse_posting_index(blob: bytes | sqlite3.Blob) -> tuple[bool, list[tuple[int, int, int, bool]]]:
     """Return (is_chunked, [(first_sid, offset, length, is_zst), ...])."""
     if not blob:
         return False, []
     if blob[0] == 0:
         return False, [(0, 1, len(blob) - 1, False)]
-    (nchunks,) = struct.unpack_from("<H", blob, 1)
+    (nchunks,) = struct.unpack("<H", blob[1:3])
     meta_start = 3
     data_off = meta_start + 8 * nchunks
+    header = blob[:data_off] if isinstance(blob, sqlite3.Blob) else blob
     out = []
     cur = data_off
     for i in range(nchunks):
-        first_sid, tagged_len = struct.unpack_from("<II", blob, meta_start + 8 * i)
+        first_sid, tagged_len = struct.unpack_from("<II", header, meta_start + 8 * i)
         length = tagged_len >> 1
         out.append((first_sid, cur, length, bool(tagged_len & 1)))
         cur += length
@@ -468,12 +471,12 @@ def _parse_posting_index(blob: bytes) -> tuple[bool, list[tuple[int, int, int, b
 class _ChunkedPostingMembership:
     """Lazy skip-chunk membership tester; never decodes untouched chunks."""
 
-    def __init__(self, blob: bytes, dctx: zstandard.ZstdDecompressor) -> None:
+    def __init__(self, blob: bytes | sqlite3.Blob, dctx: zstandard.ZstdDecompressor) -> None:
         self._blob = blob
         self._dctx = dctx
         self._is_chunked, self._chunks = _parse_posting_index(blob)
         self._first_sids = [c[0] for c in self._chunks]
-        self._cache: dict[int, set[int]] = {}
+        self._cache: dict[int, set[int] | range] = {}
         self._last_sid_val: int | None = None
 
     def first_sid(self) -> int:
@@ -494,9 +497,16 @@ class _ChunkedPostingMembership:
                 self._last_sid_val = sids[-1] if sids else -1
         return self._last_sid_val
 
-    def _chunk_set(self, idx: int) -> set[int]:
+    def _chunk_set(self, idx: int) -> set[int] | range:
         s = self._cache.get(idx)
         if s is None:
+            # A full chunk of distinct sorted IDs spanning exactly its count
+            # must be contiguous. Avoid expanding dense source filters.
+            first = self._first_sids[idx]
+            if (idx + 1 < len(self._first_sids)
+                    and self._first_sids[idx + 1] == first + POSTING_CHUNK_SIZE):
+                self._cache[idx] = range(first, first + POSTING_CHUNK_SIZE)
+                return self._cache[idx]
             _, off, length, is_zst = self._chunks[idx]
             raw = self._blob[off : off + length]
             if is_zst:
@@ -517,7 +527,7 @@ class _ChunkedPostingMembership:
 
 
 def _iter_posting_chunks(
-    blob: bytes,
+    blob: bytes | sqlite3.Blob,
     dctx: zstandard.ZstdDecompressor,
     min_sid: int = 0,
     max_sid: int | None = None,
@@ -1369,6 +1379,31 @@ def _find_match_spans(text: str, patterns: list[re.Pattern]) -> list[list[int]]:
     return merged
 
 
+class _WorkLines:
+    """Decode only the requested rows of a decompressed work block."""
+
+    __slots__ = ("raw", "decoded")
+
+    def __init__(self, raw: bytes) -> None:
+        self.raw = raw
+        self.decoded: dict[int, str] = {}
+
+    def __getitem__(self, offset: int) -> str:
+        if offset not in self.decoded:
+            start = 0
+            for _ in range(offset):
+                start = self.raw.find(b"\n", start) + 1
+                if not start:
+                    raise DataError("Missing work in block")
+            end = self.raw.find(b"\n", start)
+            self.decoded[offset] = self.raw[start : None if end < 0 else end].decode("utf-8")
+        return self.decoded[offset]
+
+
+_WorkBlock = list[str] | _WorkLines
+_TextBlock = list[tuple[int, int, int, str]] | DenseBlock
+
+
 def _rerank_sids(
     reader: CompactCorpusReader,
     matched_sids: list[int],
@@ -1376,7 +1411,7 @@ def _rerank_sids(
     sort: str,
     needle: str,
     seed: int | None,
-    block_cache: dict[int, list[tuple[int, int, int, str]]],
+    block_cache: dict[int, _TextBlock],
 ) -> list[int]:
     if sort == "none" or not matched_sids:
         return matched_sids
@@ -1453,6 +1488,33 @@ def _learner_rank_key(
     return (exact_penalty, tier, len_penalty, has_en_bonus, length, sid)
 
 
+_dictionary_lock = threading.Lock()
+_last_generation = None
+_last_dictionaries = {}
+
+
+def _file_key(path: Path):
+    st = path.stat()
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
+def _dictionaries(conn, key):
+    # Immutable databases only. Keep a single generation shared by worker
+    # threads. A swap during open bypasses the cache and reads the open inode.
+    global _last_generation, _last_dictionaries
+    with _dictionary_lock:
+        if key is not None and key == _last_generation:
+            return _last_dictionaries
+        dictionaries = {
+            name: zstandard.ZstdCompressionDict(raw)
+            for name, raw in conn.execute("SELECT k, v FROM meta WHERE k GLOB 'zdict_*'")
+            if raw
+        }
+        if key is not None:
+            _last_generation, _last_dictionaries = key, dictionaries
+        return dictionaries
+
+
 class CompactCorpusReader:
     """Read-only reader for `?mode=ro&immutable=1` compact serving databases."""
 
@@ -1467,25 +1529,29 @@ class CompactCorpusReader:
         self.path = Path(path)
         self._text_cache_cap = max(0, int(text_cache_blocks))
         self._work_cache_cap = max(0, int(work_cache_blocks))
-        self._text_lru: OrderedDict[int, list[tuple[int, int, int, str]]] = OrderedDict()
-        self._work_lru: OrderedDict[int, list[str]] = OrderedDict()
-        uri = f"file:{quote(str(self.path.resolve()), safe='/:')}?mode=ro&immutable=1"
+        self._text_lru: OrderedDict[int, _TextBlock] = OrderedDict()
+        self._work_lru: OrderedDict[int, _WorkBlock] = OrderedDict()
+        resolved = self.path.resolve()
+        file_key = _file_key(resolved)
+        uri = f"file:{quote(str(resolved), safe='/:')}?mode=ro&immutable=1"
         self.conn = sqlite3.connect(uri, uri=True)
         try:
             self.conn.execute("PRAGMA query_only = ON")
             if mmap_bytes > 0:
                 self.conn.execute(f"PRAGMA mmap_size = {int(mmap_bytes)}")
-            meta = dict(self.conn.execute("SELECT k, v FROM meta").fetchall())
+            meta = dict(self.conn.execute("SELECT k, v FROM meta WHERE k NOT GLOB 'zdict_*'"))
             if "summary_json" not in meta:
                 raise DataError(f"Compact database missing meta.summary_json: {self.path}")
             self.summary = json.loads(meta["summary_json"].decode("utf-8"))
+            self._dense = self.summary.get("schema_version") == DENSE_VERSION
             self._flag_has_en_exact = meta.get("flag_has_en_exact") == b"1"
-            zdict_bytes = meta.get("zdict_text", b"")
-            zdict = zstandard.ZstdCompressionDict(zdict_bytes) if zdict_bytes else None
-            self._dctx_text = zstandard.ZstdDecompressor(dict_data=zdict)
-            zdict_tr_bytes = meta.get("zdict_tr", b"")
-            zdict_tr = zstandard.ZstdCompressionDict(zdict_tr_bytes) if zdict_tr_bytes else None
-            self._dctx_tr = zstandard.ZstdDecompressor(dict_data=zdict_tr)
+            dictionaries = _dictionaries(
+                self.conn, file_key if _file_key(resolved) == file_key else None
+            )
+            self._dctx_text = zstandard.ZstdDecompressor(dict_data=dictionaries.get("zdict_text"))
+            self._dctx_tr = zstandard.ZstdDecompressor(dict_data=dictionaries.get("zdict_tr"))
+            self._dctx_work = zstandard.ZstdDecompressor(dict_data=dictionaries.get("zdict_work_blocks"))
+            self._dctx_terms = zstandard.ZstdDecompressor(dict_data=dictionaries.get("zdict_term_blocks"))
             self._dctx_plain = zstandard.ZstdDecompressor()
             self.source_id_by_num = {
                 num: sid
@@ -1514,8 +1580,8 @@ class CompactCorpusReader:
     def _read_text_block(
         self,
         block_id: int,
-        block_cache: dict[int, list[tuple[int, int, int, str]]] | None = None,
-    ) -> list[tuple[int, int, int, str]]:
+        block_cache: dict[int, _TextBlock] | None = None,
+    ) -> _TextBlock:
         if block_cache is not None:
             cached = block_cache.get(block_id)
             if cached is not None:
@@ -1532,7 +1598,8 @@ class CompactCorpusReader:
         ).fetchone()
         if row is None:
             raise KeyError(f"Unknown text block {block_id}")
-        unpacked = _unpack_text_block(self._dctx_text.decompress(row[0]))
+        raw = self._dctx_text.decompress(row[0])
+        unpacked = DenseBlock(raw) if self._dense else _unpack_text_block(raw)
         if self._text_cache_cap > 0:
             self._text_lru[block_id] = unpacked
             if len(self._text_lru) > self._text_cache_cap:
@@ -1544,7 +1611,7 @@ class CompactCorpusReader:
     def _read_work(
         self,
         work_num: int,
-        work_block_cache: dict[int, list[str]] | None = None,
+        work_block_cache: dict[int, _WorkBlock] | None = None,
     ) -> dict:
         block_id, offset = divmod(work_num, WORK_BLOCK_SIZE)
         lines = work_block_cache.get(block_id) if work_block_cache is not None else None
@@ -1561,7 +1628,8 @@ class CompactCorpusReader:
             ).fetchone()
             if row is None:
                 raise KeyError(f"Unknown work {work_num}")
-            lines = self._dctx_plain.decompress(row[0]).decode("utf-8").split("\n")
+            raw = self._dctx_work.decompress(row[0])
+            lines = _WorkLines(raw) if self._dense else raw.decode("utf-8").split("\n")
             if self._work_cache_cap > 0:
                 self._work_lru[block_id] = lines
                 if len(self._work_lru) > self._work_cache_cap:
@@ -1595,8 +1663,8 @@ class CompactCorpusReader:
         include_context: bool = True,
         include_work: bool = True,
         include_extra_works: bool = True,
-        _block_cache: dict[int, list[tuple[int, int, int, str]]] | None = None,
-        _work_block_cache: dict[int, list[str]] | None = None,
+        _block_cache: dict[int, _TextBlock] | None = None,
+        _work_block_cache: dict[int, _WorkBlock] | None = None,
     ) -> dict:
         block_id, offset = divmod(sid, TEXT_BLOCK_SIZE)
         block = self._read_text_block(block_id, _block_cache)
@@ -1624,7 +1692,9 @@ class CompactCorpusReader:
                     next_text = self._read_text_block(block_id + 1, _block_cache)[0][3]
             result["previous_text"] = prev_text
             result["next_text"] = next_text
-        if include_work:
+        if include_work and isinstance(block, DenseBlock):
+            result["work"] = self._read_work(block.work_num(offset), _work_block_cache)
+        elif include_work:
             row = self.conn.execute(
                 "SELECT work_num, start_sid FROM work_starts "
                 "WHERE start_sid <= ? ORDER BY start_sid DESC LIMIT 1",
@@ -1632,14 +1702,32 @@ class CompactCorpusReader:
             ).fetchone()
             if row is not None:
                 result["work"] = self._read_work(row[0], _work_block_cache)
-        tr_row = self.conn.execute("SELECT zblob FROM translations WHERE sid = ?", (sid,)).fetchone()
+        tr_row = None
+        if not self._dense or flags & FLAG_HAS_EN:
+            tr_row = self.conn.execute(
+                "SELECT zblob FROM translations WHERE sid = ?", (sid,)
+            ).fetchone()
+            if self._dense and tr_row is None:
+                raise DataError(f"Missing translation for sentence {sid}")
         result["translations"] = self._decode_translations(tr_row[0]) if tr_row is not None else []
         if include_extra_works:
-            mo_row = self.conn.execute(
-                "SELECT zblob FROM multi_occurrences WHERE sid = ?", (sid,)
-            ).fetchone()
-            if mo_row is not None:
-                pairs = json.loads(self._dctx_plain.decompress(mo_row[0]).decode("utf-8"))
+            pairs = []
+            if self._dense:
+                if flags & FLAG_HAS_MULTI:
+                    bid, slot = divmod(sid, OCCURRENCE_BLOCK_SIZE)
+                    row = self.conn.execute(
+                        "SELECT zblob FROM occurrence_blocks WHERE block_id = ?", (bid,)
+                    ).fetchone()
+                    if row is None:
+                        raise DataError(f"Missing extra occurrences for sentence {sid}")
+                    pairs = occurrence_pairs(self._dctx_plain.decompress(row[0]), slot)
+            else:
+                row = self.conn.execute(
+                    "SELECT zblob FROM multi_occurrences WHERE sid = ?", (sid,)
+                ).fetchone()
+                if row is not None:
+                    pairs = json.loads(self._dctx_plain.decompress(row[0]))
+            if pairs:
                 wb_cache = _work_block_cache if _work_block_cache is not None else {}
                 result["extra_works"] = [
                     {"work": self._read_work(wn, wb_cache), "ordinal": ord_val}
@@ -1658,8 +1746,8 @@ class CompactCorpusReader:
         sort: str = "learner",
         seed: int | None = None,
         span_patterns: list[re.Pattern] | None = None,
-        block_cache: dict[int, list[tuple[int, int, int, str]]],
-        work_block_cache: dict[int, list[str]] | None = None,
+        block_cache: dict[int, _TextBlock],
+        work_block_cache: dict[int, _WorkBlock] | None = None,
     ) -> list[dict]:
         if not matched_sids or offset >= len(matched_sids):
             return []
@@ -1688,32 +1776,45 @@ class CompactCorpusReader:
                 item["match_spans"] = _find_match_spans(item["text"], span_patterns)
         return results
 
-    def _lookup_posting(self, term: str) -> tuple[int, bytes] | None:
-        row = self.conn.execute(
-            "SELECT df, blob FROM hot_postings WHERE term = ?", (term,)
-        ).fetchone()
+    def _lookup_posting(
+        self, term: str, handles: ExitStack
+    ) -> tuple[int, bytes | sqlite3.Blob] | None:
+        # A frequent term can have megabytes of postings. A v3 rowid lets
+        # SQLite fetch just the skip directory and the chunks we visit.
+        sql = (
+            "SELECT df, CASE WHEN length(blob) > 32768 THEN rowid ELSE blob END "
+            "FROM hot_postings WHERE term = ?"
+            if self._dense
+            else "SELECT df, blob FROM hot_postings WHERE term = ?"
+        )
+        row = self.conn.execute(sql, (term,)).fetchone()
         if row is not None:
-            return row[0], row[1]
+            df, payload = row
+            if isinstance(payload, int):
+                payload = handles.enter_context(
+                    self.conn.blobopen("hot_postings", "blob", payload, readonly=True)
+                )
+            return df, payload
         blk = self.conn.execute(
             "SELECT zblob FROM term_blocks WHERE first_term <= ? ORDER BY first_term DESC LIMIT 1",
             (term,),
         ).fetchone()
         if blk is None:
             return None
-        raw = self._dctx_plain.decompress(blk[0])
+        raw = self._dctx_terms.decompress(blk[0])
+        key = term.encode("utf-8")
         pos = 0
         total = len(raw)
         while pos < total:
             tlen, df_val, blen = struct.unpack_from("<HII", raw, pos)
             pos += 10
-            t = raw[pos : pos + tlen].decode("utf-8")
+            t = raw[pos : pos + tlen]
             pos += tlen
-            pblob = raw[pos : pos + blen]
-            pos += blen
-            if t == term:
-                return df_val, pblob
-            if t > term:
+            if t == key:
+                return df_val, raw[pos : pos + blen]
+            if t > key:
                 return None
+            pos += blen
         return None
 
     def search_with_meta(
@@ -1734,8 +1835,8 @@ class CompactCorpusReader:
         match_inflections: bool = False,
         include_spans: bool = True,
         lang: str = "ja",
-        _block_cache: dict[int, list[tuple[int, int, int, str]]] | None = None,
-        _work_block_cache: dict[int, list[str]] | None = None,
+        _block_cache: dict[int, _TextBlock] | None = None,
+        _work_block_cache: dict[int, _WorkBlock] | None = None,
     ) -> dict:
         """Search with Massif/Nadeshiko feature parity and return results + metadata."""
         mode = self.summary["fts_mode"]
@@ -1839,96 +1940,98 @@ class CompactCorpusReader:
             q_terms = list(lookup_tokens)
             if allow_nums is not None and len(allow_nums) == 1:
                 q_terms.append(f"_s{next(iter(allow_nums))}")
-            if eff_has_en:
+            # Every indexed English word already implies a translation.
+            if eff_has_en and not (self._dense and any(t.startswith("_e:") for t in q_terms)):
                 q_terms.append("_en")
-            looked_up = []
-            for t in q_terms:
-                hit = self._lookup_posting(t)
-                if hit is None:
-                    return {"query": query, "parsed": parsed, "total_estimate": 0, "offset": offset, "limit": limit, "results": []}
-                looked_up.append((hit[0], t, hit[1]))
-            looked_up.sort(key=lambda row: row[0])
-            total_estimate = looked_up[0][0]
-            if offset >= total_estimate:
-                return {
-                    "query": query,
-                    "parsed": parsed,
-                    "total_estimate": total_estimate,
-                    "offset": offset,
-                    "limit": limit,
-                    "results": [],
-                }
-            _, _, rarest_blob = looked_up[0]
-            testers = [_ChunkedPostingMembership(row[2], self._dctx_plain) for row in looked_up[1:]]
-            min_sid = max((t.first_sid() for t in testers), default=0)
-            max_sid = min((t.last_sid() for t in testers), default=None)
-            if max_sid is not None and min_sid > max_sid:
-                return {
-                    "query": query,
-                    "parsed": parsed,
-                    "total_estimate": 0,
-                    "offset": offset,
-                    "limit": limit,
-                    "results": [],
-                }
+            with ExitStack() as handles:
+                looked_up = []
+                for t in q_terms:
+                    hit = self._lookup_posting(t, handles)
+                    if hit is None:
+                        return {"query": query, "parsed": parsed, "total_estimate": 0, "offset": offset, "limit": limit, "results": []}
+                    looked_up.append((hit[0], t, hit[1]))
+                looked_up.sort(key=lambda row: row[0])
+                total_estimate = looked_up[0][0]
+                if offset >= total_estimate:
+                    return {
+                        "query": query,
+                        "parsed": parsed,
+                        "total_estimate": total_estimate,
+                        "offset": offset,
+                        "limit": limit,
+                        "results": [],
+                    }
+                _, _, rarest_blob = looked_up[0]
+                testers = [_ChunkedPostingMembership(row[2], self._dctx_plain) for row in looked_up[1:]]
+                min_sid = max((t.first_sid() for t in testers), default=0)
+                max_sid = min((t.last_sid() for t in testers), default=None)
+                if max_sid is not None and min_sid > max_sid:
+                    return {
+                        "query": query,
+                        "parsed": parsed,
+                        "total_estimate": 0,
+                        "offset": offset,
+                        "limit": limit,
+                        "results": [],
+                    }
 
-            checked = 0
-            stop_scan = False
-            for chunk in _iter_posting_chunks(
-                rarest_blob, self._dctx_plain, min_sid=min_sid, max_sid=max_sid
-            ):
-                for sid in chunk:
-                    if sid < min_sid:
-                        continue
-                    if max_sid is not None and sid > max_sid:
-                        stop_scan = True
-                        break
-                    if testers and not all(sid in tester for tester in testers):
-                        continue
-                    checked += 1
-                    if need_text_check:
-                        bid, off = divmod(sid, TEXT_BLOCK_SIZE)
-                        s_num, _, _, text = self._read_text_block(bid, block_cache)[off]
-                        if (allow_nums is not None and s_num not in allow_nums) or s_num in deny_nums:
-                            if checked >= scan_cap:
-                                break
+                checked = 0
+                stop_scan = False
+                for chunk in _iter_posting_chunks(
+                    rarest_blob, self._dctx_plain, min_sid=min_sid, max_sid=max_sid
+                ):
+                    for sid in chunk:
+                        if sid < min_sid:
                             continue
-                        tlen = len(text)
-                        if (min_len is not None and tlen < min_len) or (max_len is not None and tlen > max_len):
-                            if checked >= scan_cap:
-                                break
+                        if max_sid is not None and sid > max_sid:
+                            stop_scan = True
+                            break
+                        if testers and not all(sid in tester for tester in testers):
                             continue
-                        if not all(pat.search(text) for pat in must_patterns):
-                            if checked >= scan_cap:
-                                break
-                            continue
-                        if exclude_pats and any(ep.search(text) for ep in exclude_pats):
-                            if checked >= scan_cap:
-                                break
-                            continue
-                        if need_en_verify:
-                            tr_row = self.conn.execute("SELECT zblob FROM translations WHERE sid = ?", (sid,)).fetchone()
-                            if tr_row is None:
+                        checked += 1
+                        if need_text_check:
+                            bid, off = divmod(sid, TEXT_BLOCK_SIZE)
+                            s_num, _, _, text = self._read_text_block(bid, block_cache)[off]
+                            if (allow_nums is not None and s_num not in allow_nums) or s_num in deny_nums:
                                 if checked >= scan_cap:
                                     break
                                 continue
-                            en_joined = "\n".join(
-                                tr["text"].lower()
-                                for tr in self._decode_translations(tr_row[0])
-                                if tr.get("language") == "en"
-                            )
-                            if any(ep not in en_joined for ep in en_phrases) or any(ex in en_joined for ex in exclude_en):
+                            tlen = len(text)
+                            if (min_len is not None and tlen < min_len) or (max_len is not None and tlen > max_len):
                                 if checked >= scan_cap:
                                     break
                                 continue
-                    matched_sids.append(sid)
-                    if len(matched_sids) >= pool_limit or checked >= scan_cap:
-                        stop_scan = True
+                            if not all(pat.search(text) for pat in must_patterns):
+                                if checked >= scan_cap:
+                                    break
+                                continue
+                            if exclude_pats and any(ep.search(text) for ep in exclude_pats):
+                                if checked >= scan_cap:
+                                    break
+                                continue
+                            if need_en_verify:
+                                tr_row = self.conn.execute("SELECT zblob FROM translations WHERE sid = ?", (sid,)).fetchone()
+                                if tr_row is None:
+                                    if checked >= scan_cap:
+                                        break
+                                    continue
+                                en_joined = "\n".join(
+                                    tr["text"].lower()
+                                    for tr in self._decode_translations(tr_row[0])
+                                    if tr.get("language") == "en"
+                                )
+                                if any(ep not in en_joined for ep in en_phrases) or any(ex in en_joined for ex in exclude_en):
+                                    if checked >= scan_cap:
+                                        break
+                                    continue
+                        matched_sids.append(sid)
+                        if len(matched_sids) >= pool_limit or checked >= scan_cap:
+                            stop_scan = True
+                            break
+                    if stop_scan:
                         break
-                if stop_scan:
-                    break
-            if checked < scan_cap and len(matched_sids) < pool_limit:
-                total_estimate = len(matched_sids)
+                if checked < scan_cap and len(matched_sids) < pool_limit:
+                    total_estimate = len(matched_sids)
         else:
             expr = " ".join(lookup_tokens)
             if allow_nums is not None and len(allow_nums) == 1:
@@ -2020,8 +2123,8 @@ class CompactCorpusReader:
 
     def search_many(self, queries: list[str], **kwargs) -> dict[str, list[dict]]:
         """Run simultaneous batch lookups sharing decoded text and work block caches."""
-        block_cache: dict[int, list[tuple[int, int, int, str]]] = {}
-        wb_cache: dict[int, list[str]] = {}
+        block_cache: dict[int, _TextBlock] = {}
+        wb_cache: dict[int, _WorkBlock] = {}
         return {
             q: self.search_with_meta(
                 q, _block_cache=block_cache, _work_block_cache=wb_cache, **kwargs
@@ -2080,7 +2183,10 @@ def verify_compact_database(
                     "SELECT name FROM sqlite_master WHERE type='table'"
                 ).fetchall()
             }
-            missing = sorted(_REQUIRED_COMPACT_TABLES - tables)
+            required = _REQUIRED_COMPACT_TABLES
+            if reader._dense:
+                required = (required - {"work_starts", "multi_occurrences"}) | {"occurrence_blocks"}
+            missing = sorted(required - tables)
             if missing:
                 raise DataError(f"Compact database missing required tables: {missing}")
 
@@ -2089,10 +2195,10 @@ def verify_compact_database(
             ).fetchone()
             meta_schema = schema_row[0].decode("utf-8") if schema_row else None
             summary_schema = reader.summary.get("schema_version")
-            if meta_schema != SCHEMA_VERSION or summary_schema != SCHEMA_VERSION:
+            if meta_schema != summary_schema or meta_schema not in (SCHEMA_VERSION, DENSE_VERSION):
                 raise DataError(
                     f"Unsupported schema_version: meta={meta_schema!r}, summary={summary_schema!r} "
-                    f"(expected {SCHEMA_VERSION!r})"
+                    f"(expected {SCHEMA_VERSION!r} or {DENSE_VERSION!r})"
                 )
 
             fts_mode = reader.summary.get("fts_mode")
@@ -2109,8 +2215,8 @@ def verify_compact_database(
             n_samples = min(sample_count, sentence_count)
             rng = random.Random(seed)
             sids = sorted(rng.sample(range(sentence_count), n_samples)) if n_samples else []
-            block_cache: dict[int, list[tuple[int, int, int, str]]] = {}
-            wb_cache: dict[int, list[str]] = {}
+            block_cache: dict[int, _TextBlock] = {}
+            wb_cache: dict[int, _WorkBlock] = {}
             for sid in sids:
                 item = reader.get_sentence(
                     sid,
@@ -2147,7 +2253,7 @@ def verify_compact_database(
                 "path": str(db_path),
                 "bytes": size_bytes,
                 "sha256": digest,
-                "schema_version": SCHEMA_VERSION,
+                "schema_version": summary_schema,
                 "fts_mode": fts_mode,
                 "integrity_check": pragma,
                 "counts": dict(counts),
@@ -2155,5 +2261,5 @@ def verify_compact_database(
             }
     except DataError:
         raise
-    except (sqlite3.Error, KeyError, IndexError, ValueError, zstandard.ZstdError) as exc:
+    except (sqlite3.Error, KeyError, IndexError, ValueError, struct.error, zstandard.ZstdError) as exc:
         raise DataError(f"Compact database verification failed: {exc}") from exc
