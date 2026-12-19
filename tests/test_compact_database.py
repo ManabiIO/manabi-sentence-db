@@ -1,0 +1,812 @@
+"""Tests for immutable super-compact SQLite compilation, provenance, and search."""
+
+from __future__ import annotations
+
+import hashlib
+import sqlite3
+import zipfile
+from pathlib import Path
+
+import pytest
+import zstandard
+
+from manabi_sentence_db.compact_database import (
+    FLAG_HAS_EN,
+    TEXT_BLOCK_SIZE,
+    CompactCorpusReader,
+    _pack_text_block,
+    _rerank_sids,
+    _unpack_text_block,
+    build_compact_database,
+    verify_compact_database,
+)
+from manabi_sentence_db.serialization import DataError, canonical_json
+
+
+def _make_normalized_zip(path: Path, works: list[dict], sentences: list[dict], occs: list[dict], trs: list[dict]) -> Path:
+    def lines(rows):
+        return b"".join(canonical_json(r) + b"\n" for r in rows)
+
+    blobs = {
+        "works.jsonl": lines(works),
+        "sentences.jsonl": lines(sentences),
+        "occurrences.jsonl": lines(occs),
+        "translations.jsonl": lines(trs),
+        "references.jsonl": b"",
+    }
+    manifest = {
+        "schema_version": 2,
+        "kind": "normalized-corpus",
+        "build_id": "build_test",
+        "scope": "sample",
+        "source_id": None,
+        "counts": {
+            "works": len(works),
+            "sentences": len(sentences),
+            "occurrences": len(occs),
+            "translations": len(trs),
+            "references": 0,
+        },
+        "identity": "sha256(canonical_json([language,NFC_text]))",
+        "members": {k: hashlib.sha256(v).hexdigest() for k, v in blobs.items()},
+    }
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for name, data in blobs.items():
+            zf.writestr(name, data)
+        zf.writestr("manifest.json", canonical_json(manifest))
+    return path
+
+
+def _sample_archives(tmp_path: Path) -> list[Path]:
+    def sent(sid: str, text: str) -> dict:
+        return {
+            "id": sid,
+            "language": "ja",
+            "text": text,
+            "text_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        }
+
+    # Archive 1: everyday dialogue + EN translation
+    w1 = {
+        "id": "doc_1",
+        "source_id": "tatoeba-ja",
+        "native_id": "100",
+        "language": "ja",
+        "title": "Tatoeba #100",
+        "url": "https://tatoeba.org/en/sentences/show/100",
+        "license": {"id": "CC-BY-2.0-FR", "url": "https://creativecommons.org/licenses/by/2.0/fr/"},
+        "attribution": {"text": "Tatoeba contributor", "url": "https://tatoeba.org/en/sentences/show/100"},
+        "revision": {"id": "100", "url": "https://tatoeba.org/en/sentences/show/100"},
+        "language_origin": "original_japanese",
+        "authorship": "human",
+    }
+    s1 = sent("s_1", "毎朝公園で新しいパンを食べます。")
+    s2 = sent("s_2", "駅の近くで友達と映画を見ました。")
+    z1 = _make_normalized_zip(
+        tmp_path / "everyday.normalized.zip",
+        [w1],
+        [s1, s2],
+        [
+            {"id": "occ_1", "sentence_id": "s_1", "work_id": "doc_1", "ordinal": 0},
+            {"id": "occ_2", "sentence_id": "s_2", "work_id": "doc_1", "ordinal": 2},  # gap at 1!
+        ],
+        [
+            {
+                "id": "tr_1",
+                "sentence_id": "s_1",
+                "occurrence_id": "occ_1",
+                "language": "en",
+                "text": "I eat fresh bread at the park every morning.",
+                "license": w1["license"],
+                "attribution": w1["attribution"],
+                "source_url": w1["url"],
+                "alignment": "human",
+            }
+        ],
+    )
+
+    # Archive 2: Wikipedia article (template-elided URL + rev + multi-occurrence of s1 + consecutive context)
+    title = "日本のパン文化"
+    w2 = {
+        "id": "doc_2",
+        "source_id": "wikipedia-ja",
+        "native_id": "999",
+        "language": "ja",
+        "title": title,
+        "url": "https://ja.wikipedia.org/wiki/%E6%97%A5%E6%9C%AC%E3%81%AE%E3%83%91%E3%83%B3%E6%96%87%E5%8C%96",
+        "license": {"id": "CC-BY-SA-4.0", "url": "https://creativecommons.org/licenses/by-sa/4.0/"},
+        "attribution": {
+            "text": f"{title} — Japanese Wikipedia contributors; see revision history",
+            "url": "https://ja.wikipedia.org/w/index.php?title=%E6%97%A5%E6%9C%AC%E3%81%AE%E3%83%91%E3%83%B3%E6%96%87%E5%8C%96&action=history",
+        },
+        "revision": {
+            "id": "123456",
+            "url": "https://ja.wikipedia.org/w/index.php?oldid=123456",
+            "history_url": "https://ja.wikipedia.org/w/index.php?title=%E6%97%A5%E6%9C%AC%E3%81%AE%E3%83%91%E3%83%B3%E6%96%87%E5%8C%96&action=history",
+            "timestamp": "2026-10-01T00:00:00Z",
+        },
+        "language_origin": "unknown",
+        "authorship": "unknown",
+    }
+    s3 = sent("s_3", "日本では明治時代から独自のパン文化が発展した。")
+    s4 = sent("s_4", "あんパンやメロンパンは代表的な菓子パンである。")
+    z2 = _make_normalized_zip(
+        tmp_path / "wiki.normalized.zip",
+        [w2],
+        [s1, s3, s4],
+        [
+            {"id": "occ_3", "sentence_id": "s_1", "work_id": "doc_2", "ordinal": 0},  # duplicate of s1!
+            {"id": "occ_4", "sentence_id": "s_3", "work_id": "doc_2", "ordinal": 512},  # >255 lossless ordinal!
+            {"id": "occ_5", "sentence_id": "s_4", "work_id": "doc_2", "ordinal": 513},
+        ],
+        [],
+    )
+    return [z1, z2]
+
+
+@pytest.mark.parametrize("fts_mode", ["zstd-postings", "full", "basic"])
+def test_compact_database_lossless_provenance_gaps_dedup_and_search(tmp_path, fts_mode):
+    archives = _sample_archives(tmp_path)
+    out_db = tmp_path / f"corpus_{fts_mode}.compact.sqlite3"
+    build_compact_database(archives, out_db, fts_mode=fts_mode)
+
+    with CompactCorpusReader(out_db) as reader:
+        assert reader.summary["counts"]["sentences"] == 4
+        assert reader.summary["counts"]["occurrences"] == 5
+        assert reader.summary["counts"]["multi_occurrences"] == 1
+        assert reader.summary["counts"]["translations"] == 1
+
+        # Verify gap preservation on everyday work (ordinal 0 -> 2 has NO next_text!)
+        hit0 = reader.get_sentence(0)
+        assert hit0["text"] == "毎朝公園で新しいパンを食べます。"
+        assert hit0["ordinal"] == 0
+        assert hit0["previous_text"] is None
+        assert hit0["next_text"] is None
+        assert len(hit0["translations"]) == 1
+        assert hit0["translations"][0]["text"] == "I eat fresh bread at the park every morning."
+        assert len(hit0["extra_works"]) == 1
+        assert hit0["extra_works"][0]["work"]["source_id"] == "wikipedia-ja"
+        assert hit0["extra_works"][0]["work"]["revision"]["id"] == "123456"
+
+        # Verify consecutive context, lossless >255 ordinal & exact Wikipedia template reconstruction
+        hit2 = reader.get_sentence(2)
+        assert hit2["text"] == "日本では明治時代から独自のパン文化が発展した。"
+        assert hit2["ordinal"] == 512
+        assert hit2["previous_text"] is None
+        assert hit2["next_text"] == "あんパンやメロンパンは代表的な菓子パンである。"
+        assert hit2["work"]["url"] == "https://ja.wikipedia.org/wiki/%E6%97%A5%E6%9C%AC%E3%81%AE%E3%83%91%E3%83%B3%E6%96%87%E5%8C%96"
+        assert hit2["work"]["revision"]["url"] == "https://ja.wikipedia.org/w/index.php?oldid=123456"
+
+        # Verify search + register ordering (everyday appears before Wikipedia!)
+        hits = reader.search("パン", limit=10)
+        assert [h["sid"] for h in hits] == [0, 2, 3]
+        assert reader.search("パン", has_en=True)[0]["sid"] == 0
+        assert [h["sid"] for h in reader.search("パン", source_id="wikipedia-ja")] == [2, 3]
+        assert reader.search("食べます")[0]["sid"] == 0
+        assert reader.search("新しい")[0]["sid"] == 0
+
+
+def test_compact_database_vocab_pruning_keeps_all_non_wiki_and_caps_wiki(tmp_path):
+    archives = _sample_archives(tmp_path)
+    out_db = tmp_path / "pruned.compact.sqlite3"
+    build_compact_database(archives, out_db, fts_mode="zstd-postings", max_wiki_per_token=1)
+    with CompactCorpusReader(out_db) as reader:
+        # Non-wiki sentences (2) always kept; both wiki sentences have unique tokens so kept here
+        assert reader.summary["counts"]["sentences"] == 4
+
+
+@pytest.mark.parametrize("fts_mode", ["zstd-postings", "basic"])
+def test_compact_database_single_char_okurigana_and_learner_ranking(tmp_path, fts_mode):
+    def sent(sid: str, text: str) -> dict:
+        return {
+            "id": sid,
+            "language": "ja",
+            "text": text,
+            "text_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        }
+
+    lic = {"id": "CC-BY-4.0", "url": "https://creativecommons.org/licenses/by/4.0/"}
+    w_news = {
+        "id": "doc_news",
+        "source_id": "alt-parallel-ja",
+        "native_id": "n1",
+        "language": "ja",
+        "title": "News",
+        "url": "https://example.org/news",
+        "license": lic,
+        "attribution": {"text": "ALT", "url": "https://example.org/news"},
+        "revision": {"id": "1"},
+        "language_origin": "human_translation",
+        "authorship": "human",
+    }
+    w_daily = {
+        "id": "doc_daily",
+        "source_id": "tatoeba-ja",
+        "native_id": "d1",
+        "language": "ja",
+        "title": "Daily",
+        "url": "https://example.org/daily",
+        "license": lic,
+        "attribution": {"text": "Tatoeba", "url": "https://example.org/daily"},
+        "revision": {"id": "1"},
+        "language_origin": "original_japanese",
+        "authorship": "human",
+    }
+    s_news_long = sent(
+        "s_news",
+        "この報告書では経済動向に関する様々な意見を検討した上で将来の見通しを見る必要がある。",
+    )
+    s_past = sent("s_past", "昨日友達と一緒に映画を見ました。")
+    s_present = sent("s_pres", "週末は家でゆっくり映画を見る。")
+    s_opinion = sent("s_op", "会議で自分の意見を話しました。")
+
+    # Archive 1: news listed before daily (same archive) AND s_present has NO translation yet
+    z1 = _make_normalized_zip(
+        tmp_path / "mixed.normalized.zip",
+        [w_news, w_daily],
+        [s_news_long, s_past, s_present, s_opinion],
+        [
+            {"id": "o1", "sentence_id": "s_news", "work_id": "doc_news", "ordinal": 0},
+            {"id": "o2", "sentence_id": "s_past", "work_id": "doc_daily", "ordinal": 0},
+            {"id": "o3", "sentence_id": "s_pres", "work_id": "doc_daily", "ordinal": 1},
+            {"id": "o4", "sentence_id": "s_op", "work_id": "doc_daily", "ordinal": 2},
+        ],
+        [],
+    )
+    # Archive 2: late-arriving EN translation for duplicate s_present!
+    w_tr = {**w_daily, "id": "doc_tr", "native_id": "d2"}
+    z2 = _make_normalized_zip(
+        tmp_path / "late_tr.normalized.zip",
+        [w_tr],
+        [s_present],
+        [{"id": "o5", "sentence_id": "s_pres", "work_id": "doc_tr", "ordinal": 0}],
+        [
+            {
+                "id": "tr_late",
+                "sentence_id": "s_pres",
+                "occurrence_id": "o5",
+                "language": "en",
+                "text": "I watch movies leisurely at home on weekends.",
+                "license": lic,
+                "attribution": w_tr["attribution"],
+                "source_url": w_tr["url"],
+                "alignment": "human",
+            }
+        ],
+    )
+
+    out_db = tmp_path / f"rank_{fts_mode}.compact.sqlite3"
+    build_compact_database([z1, z2], out_db, fts_mode=fts_mode)
+    with CompactCorpusReader(out_db) as reader:
+        # "見る" must match s_present and s_news_long, NOT s_past ("見ました") or s_opinion ("意見")!
+        hits = reader.search("見る", limit=10)
+        texts = [h["text"] for h in hits]
+        assert texts == [s_present["text"], s_news_long["text"]]
+        # Learner-first tiering puts Tier-0 Tatoeba ahead of Tier-2 alt-parallel-ja!
+        assert hits[0]["source_id"] == "tatoeba-ja"
+        assert hits[0]["translations"][0]["text"] == "I watch movies leisurely at home on weekends."
+        # Late-arriving EN translation must be searchable via has_en=True in zstd-postings!
+        if fts_mode == "zstd-postings":
+            en_hits = reader.search("見る", has_en=True, limit=10)
+            assert [h["text"] for h in en_hits] == [s_present["text"]]
+
+
+def test_compact_database_learner_prune_limits_uncommon_names_and_keeps_vocab(tmp_path):
+    def sent(sid: str, text: str) -> dict:
+        return {
+            "id": sid,
+            "language": "ja",
+            "text": text,
+            "text_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        }
+
+    lic = {"id": "CC-BY-SA-4.0", "url": "https://creativecommons.org/licenses/by-sa/4.0/"}
+    w_tatoeba = {
+        "id": "doc_t",
+        "source_id": "tatoeba-ja",
+        "native_id": "1",
+        "language": "ja",
+        "title": "Tatoeba",
+        "url": "https://tatoeba.org/1",
+        "license": lic,
+        "attribution": {"text": "Tatoeba", "url": "https://tatoeba.org/1"},
+        "revision": {"id": "1"},
+        "language_origin": "original_japanese",
+        "authorship": "human",
+    }
+    w_wiki = {
+        "id": "doc_w",
+        "source_id": "wikipedia-ja",
+        "native_id": "2",
+        "language": "ja",
+        "title": "平石貴樹",
+        "url": "https://ja.wikipedia.org/wiki/test",
+        "license": lic,
+        "attribution": {"text": "Wikipedia", "url": "https://ja.wikipedia.org/wiki/test"},
+        "revision": {"id": "2"},
+        "language_origin": "unknown",
+        "authorship": "unknown",
+    }
+    s_non_wiki = sent("sn1", "ジョン・スミスとメアリー・ブラウンは東京の図書館へ行った。")
+    s_bio = sent("sw1", "平石 貴樹（ひらいし たかき、1948年10月28日 - ）は、日本のアメリカ文学者、小説家、翻訳家。")
+    s_multi_kata = sent("sw2", "主な提唱者としてはアーサー・ベントリーやグレーアム・ウォーラスが挙げられる。")
+    s_years = sent("sw3", "1902年に開業し、1915年に延伸され、1923年に再建された。")
+    s_clean1 = sent("sw4", "近代史は、18世紀後半以降の大きな社会変化を扱う。")
+    s_clean_rare = sent("sw5", "彼の主張は牽強付会としか言いようがない。")
+
+    z_non_wiki = _make_normalized_zip(
+        tmp_path / "non_wiki.normalized.zip",
+        [w_tatoeba],
+        [s_non_wiki],
+        [{"id": "on1", "sentence_id": "sn1", "work_id": "doc_t", "ordinal": 0}],
+        [],
+    )
+    z_wiki = _make_normalized_zip(
+        tmp_path / "wiki.normalized.zip",
+        [w_wiki],
+        [s_bio, s_multi_kata, s_years, s_clean1, s_clean_rare],
+        [
+            {"id": "ow1", "sentence_id": "sw1", "work_id": "doc_w", "ordinal": 0},
+            {"id": "ow2", "sentence_id": "sw2", "work_id": "doc_w", "ordinal": 1},
+            {"id": "ow3", "sentence_id": "sw3", "work_id": "doc_w", "ordinal": 2},
+            {"id": "ow4", "sentence_id": "sw4", "work_id": "doc_w", "ordinal": 3},
+            {"id": "ow5", "sentence_id": "sw5", "work_id": "doc_w", "ordinal": 4},
+        ],
+        [],
+    )
+
+    out_db = tmp_path / "learner.compact.sqlite3"
+    build_compact_database([z_non_wiki, z_wiki], out_db, learner_prune=True, max_wiki_per_token=50)
+    with CompactCorpusReader(out_db) as reader:
+        assert reader.summary["learner_prune"] is True
+        assert reader.summary["counts"]["pruned_wiki_uncommon_name_or_long"] == 3
+        kept_texts = {reader.get_sentence(sid)["text"] for sid in range(reader.summary["counts"]["sentences"])}
+        assert s_non_wiki["text"] in kept_texts
+        assert s_clean1["text"] in kept_texts
+        assert s_clean_rare["text"] in kept_texts
+        assert s_bio["text"] not in kept_texts
+        assert s_multi_kata["text"] not in kept_texts
+        assert s_years["text"] not in kept_texts
+
+
+def test_compact_database_massif_and_nadeshiko_search_parity(tmp_path):
+    from manabi_sentence_db.compact_database import parse_search_query
+
+    parsed = parse_search_query('写真 "写真を撮る" -撮らない -"古い写真" source:tatoeba-ja -source:kaken-ja has:en')
+    assert parsed == {
+        "must_terms": ["写真"],
+        "must_phrases": ["写真を撮る"],
+        "exclude_terms": ["撮らない"],
+        "exclude_phrases": ["古い写真"],
+        "en_terms": [],
+        "en_phrases": [],
+        "exclude_en": [],
+        "sources": ["tatoeba-ja"],
+        "exclude_sources": ["kaken-ja"],
+        "has_en": True,
+    }
+
+    def sent(sid: str, text: str) -> dict:
+        return {
+            "id": sid,
+            "language": "ja",
+            "text": text,
+            "text_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        }
+
+    lic = {"id": "CC-BY-4.0", "url": "https://creativecommons.org/licenses/by/4.0/"}
+    w1 = {
+        "id": "d1", "source_id": "tatoeba-ja", "native_id": "1", "language": "ja",
+        "title": "T1", "url": "https://tatoeba.org/1", "license": lic,
+        "attribution": {"text": "T", "url": "https://tatoeba.org/1"}, "revision": {"id": "1"},
+        "language_origin": "original_japanese", "authorship": "human",
+    }
+    w2 = {**w1, "id": "d2", "source_id": "wikipedia-ja", "native_id": "2", "title": "W2"}
+    s1 = sent("s1", "公園で写真を撮る。")
+    s2 = sent("s2", "古い写真はあまり撮らない。")
+    s3 = sent("s3", "昨日は友達と一緒に美味しいパンを食べた。")
+    s4 = sent("s4", "毎朝パンを食べる。")
+    z = _make_normalized_zip(
+        tmp_path / "parity.normalized.zip",
+        [w1, w2],
+        [s1, s2, s3, s4],
+        [
+            {"id": "o1", "sentence_id": "s1", "work_id": "d1", "ordinal": 0},
+            {"id": "o2", "sentence_id": "s2", "work_id": "d1", "ordinal": 1},
+            {"id": "o3", "sentence_id": "s3", "work_id": "d2", "ordinal": 0},
+            {"id": "o4", "sentence_id": "s4", "work_id": "d1", "ordinal": 2},
+        ],
+        [],
+    )
+    out_db = tmp_path / "parity.compact.sqlite3"
+    build_compact_database([z], out_db, fts_mode="zstd-postings")
+
+    with CompactCorpusReader(out_db) as r:
+        # Negative exclusion + exact phrase + match_spans
+        hits = r.search('写真 -撮らない', limit=10)
+        assert [h["text"] for h in hits] == [s1["text"]]
+        assert hits[0]["match_spans"] == [[3, 5]]
+        assert s1["text"][3:5] == "写真"
+
+        # Inflection matching vs quoted exact match (Massif parity!)
+        inf_hits = r.search("食べる", match_inflections=True, limit=10)
+        assert {h["text"] for h in inf_hits} == {s3["text"], s4["text"]}
+        exact_hits = r.search('"食べる"', match_inflections=True, limit=10)
+        assert [h["text"] for h in exact_hits] == [s4["text"]]
+
+        # Length filter + sort=shortest / longest + offset + exclude_sources
+        short_hits = r.search("パン", sort="shortest", limit=10)
+        assert [h["text"] for h in short_hits] == [s4["text"], s3["text"]]
+        long_hits = r.search("パン", sort="longest", limit=10)
+        assert [h["text"] for h in long_hits] == [s3["text"], s4["text"]]
+        page2 = r.search_with_meta("パン", sort="shortest", limit=1, offset=1)
+        assert page2["total_estimate"] == 2
+        assert [h["text"] for h in page2["results"]] == [s3["text"]]
+        assert [h["text"] for h in r.search("パン", max_len=12)] == [s4["text"]]
+        assert [h["text"] for h in r.search("パン", exclude_sources=["wikipedia-ja"])] == [s4["text"]]
+
+        # Simultaneous batch lookup (Nadeshiko parity!)
+        batch = r.search_many(["写真 -撮らない", '"食べる"'], limit=5)
+        assert len(batch["写真 -撮らない"]) == 1
+        assert len(batch['"食べる"']) == 1
+
+
+def test_compact_database_english_query_indexing(tmp_path):
+    archives = _sample_archives(tmp_path)
+    out_db = tmp_path / "en_search.compact.sqlite3"
+    build_compact_database(archives, out_db, fts_mode="zstd-postings")
+    with CompactCorpusReader(out_db) as r:
+        assert r.search("fresh bread", lang="en")[0]["text"] == "毎朝公園で新しいパンを食べます。"
+        assert r.search('en:"fresh bread"')[0]["text"] == "毎朝公園で新しいパンを食べます。"
+        assert r.search("en:bread -en:fresh") == []
+
+
+def test_verify_compact_database_valid_and_corrupt(tmp_path: Path):
+    out_db = tmp_path / "verify.compact.sqlite3"
+    build_compact_database(_sample_archives(tmp_path), out_db, fts_mode="zstd-postings")
+    digest = hashlib.sha256(out_db.read_bytes()).hexdigest()
+
+    receipt = verify_compact_database(out_db, sample_count=10, expected_sha256=digest.upper())
+    assert receipt["ok"] is True
+    assert receipt["sha256"] == digest
+    assert receipt["schema_version"] == "compact-serving-v2"
+    assert receipt["integrity_check"] == "integrity_check"
+    assert receipt["sampled_ok"] == 4
+    assert receipt["counts"]["sentences"] == 4
+
+    quick_receipt = verify_compact_database(out_db, sample_count=2, quick=True)
+    assert quick_receipt["integrity_check"] == "quick_check"
+    assert quick_receipt["sampled_ok"] == 2
+
+    # Reader with PRAGMA query_only + mmap_bytes opens and queries cleanly.
+    with CompactCorpusReader(out_db, mmap_bytes=16 * 1024 * 1024) as r:
+        assert r.conn.execute("PRAGMA query_only").fetchone()[0] == 1
+        assert len(r.search("パン")) == 3
+
+    # SHA-256 mismatch
+    with pytest.raises(DataError, match="SHA-256 mismatch"):
+        verify_compact_database(out_db, expected_sha256="0" * 64)
+
+    # Missing file
+    with pytest.raises(DataError, match="not found"):
+        verify_compact_database(tmp_path / "missing.sqlite3")
+
+    # Corrupted bytes
+    bad_db = tmp_path / "corrupt.compact.sqlite3"
+    bad_db.write_bytes(b"not a valid sqlite database at all")
+    with pytest.raises(DataError):
+        verify_compact_database(bad_db)
+
+    # Missing required table
+    drop_db = tmp_path / "missing_table.compact.sqlite3"
+    drop_db.write_bytes(out_db.read_bytes())
+    conn = sqlite3.connect(drop_db)
+    conn.execute("DROP TABLE hot_postings")
+    conn.commit()
+    conn.close()
+    with pytest.raises(DataError, match="hot_postings"):
+        verify_compact_database(drop_db)
+
+    # build_compact_database writes world-readable 0644 files for non-root containers.
+    assert (out_db.stat().st_mode & 0o777) == 0o644
+
+    # Bounded LRU cache respects cap and handles repeated lookups.
+    with CompactCorpusReader(out_db, text_cache_blocks=1, work_cache_blocks=1) as r:
+        assert r.get_sentence(0)["sid"] == 0
+        assert r.get_sentence(2)["sid"] == 2
+        assert len(r._text_lru) <= 1
+        assert len(r._work_lru) <= 1
+
+
+def test_late_en_translation_patches_flag_has_en(tmp_path: Path) -> None:
+    # Same source, same length, same keyword: untranslated gets sid=0 (wins sid tiebreak without has_en).
+    text_plain = "図書館で静かに本を探します。"
+    text_late = "図書館で静かに本を読みます。"
+    assert len(text_plain) == len(text_late)
+    lic = {"id": "CC-BY-2.0-FR", "url": "https://creativecommons.org/licenses/by/2.0/fr/"}
+    w1 = {
+        "id": "doc_a",
+        "source_id": "tatoeba-ja",
+        "native_id": "1",
+        "language": "ja",
+        "title": "A",
+        "url": "https://example.org/a",
+        "license": lic,
+        "attribution": {"text": "A", "url": "https://example.org/a"},
+        "revision": {"id": "1", "url": "https://example.org/a"},
+        "language_origin": "original_japanese",
+        "authorship": "human",
+    }
+    w2 = {**w1, "id": "doc_b", "native_id": "2", "title": "B", "url": "https://example.org/b"}
+    s_plain = {"id": "s_plain", "language": "ja", "text": text_plain, "text_sha256": hashlib.sha256(text_plain.encode("utf-8")).hexdigest()}
+    s_late = {"id": "s_dup", "language": "ja", "text": text_late, "text_sha256": hashlib.sha256(text_late.encode("utf-8")).hexdigest()}
+    # First archive has both JA sentences with NO translation; second archive adds a late EN translation for s_dup.
+    z1 = _make_normalized_zip(
+        tmp_path / "a.normalized.zip",
+        [w1],
+        [s_plain, s_late],
+        [
+            {"id": "occ_plain", "sentence_id": "s_plain", "work_id": "doc_a", "ordinal": 0},
+            {"id": "occ_a", "sentence_id": "s_dup", "work_id": "doc_a", "ordinal": 1},
+        ],
+        [],
+    )
+    z2 = _make_normalized_zip(
+        tmp_path / "b.normalized.zip",
+        [w2],
+        [s_late],
+        [{"id": "occ_b", "sentence_id": "s_dup", "work_id": "doc_b", "ordinal": 0}],
+        [
+            {
+                "id": "tr_late",
+                "sentence_id": "s_dup",
+                "occurrence_id": "occ_b",
+                "language": "en",
+                "text": "I read books quietly at the library.",
+                "license": lic,
+                "attribution": {"text": "B", "url": "https://example.org/b"},
+                "source_url": "https://example.org/b",
+                "alignment": "human",
+            }
+        ],
+    )
+    out_db = tmp_path / "late_en.compact.sqlite3"
+    build_compact_database([z1, z2], out_db)
+
+    with CompactCorpusReader(out_db) as r:
+        assert r._flag_has_en_exact is True
+        hits = r.search("図書館", has_en=True)
+        assert len(hits) == 1
+        late_sid = hits[0]["sid"]
+        plain_sid = 0 if late_sid == 1 else 1
+        bid, off = divmod(late_sid, TEXT_BLOCK_SIZE)
+        _, flags, _, _ = r._read_text_block(bid)[off]
+        assert bool(flags & FLAG_HAS_EN) is True
+
+        # _rerank_sids ranks late-EN ahead of untranslated without querying translations.
+        traced: list[str] = []
+        r.conn.set_trace_callback(traced.append)
+        try:
+            ordered = _rerank_sids(
+                r,
+                [plain_sid, late_sid],
+                sort="learner",
+                needle="図書館",
+                seed=None,
+                block_cache={},
+            )
+        finally:
+            r.conn.set_trace_callback(None)
+        assert ordered == [late_sid, plain_sid]
+        assert not any("translations" in sql for sql in traced)
+
+    # Simulate legacy v2 DB without meta.flag_has_en_exact and with stale FLAG_HAS_EN=0.
+    legacy_db = tmp_path / "legacy_late_en.compact.sqlite3"
+    legacy_db.write_bytes(out_db.read_bytes())
+
+    conn = sqlite3.connect(legacy_db)
+    conn.execute("DELETE FROM meta WHERE k = 'flag_has_en_exact'")
+    raw_zblob = conn.execute("SELECT zblob FROM text_blocks WHERE block_id = ?", (bid,)).fetchone()[0]
+    entries = _unpack_text_block(zstandard.ZstdDecompressor().decompress(raw_zblob))
+    src_num, flags, ordinal, txt = entries[off]
+    entries[off] = (src_num, flags & ~FLAG_HAS_EN, ordinal, txt)
+    conn.execute(
+        "UPDATE text_blocks SET zblob = ? WHERE block_id = ?",
+        (zstandard.ZstdCompressor(level=9).compress(_pack_text_block(entries)), bid),
+    )
+    conn.commit()
+    conn.close()
+
+    with CompactCorpusReader(legacy_db) as r:
+        assert r._flag_has_en_exact is False
+        traced = []
+        r.conn.set_trace_callback(traced.append)
+        try:
+            ordered = _rerank_sids(
+                r,
+                [plain_sid, late_sid],
+                sort="learner",
+                needle="図書館",
+                seed=None,
+                block_cache={},
+            )
+        finally:
+            r.conn.set_trace_callback(None)
+        assert ordered == [late_sid, plain_sid]
+        assert any("translations" in sql for sql in traced)
+
+
+def test_late_en_translation_patches_multiblock_with_zdict(tmp_path: Path) -> None:
+    lic = {"id": "CC-BY-2.0-FR", "url": "https://creativecommons.org/licenses/by/2.0/fr/"}
+    w1 = {
+        "id": "doc_mb_1",
+        "source_id": "tatoeba-ja",
+        "native_id": "1",
+        "language": "ja",
+        "title": "MB1",
+        "url": "https://example.org/mb1",
+        "license": lic,
+        "attribution": {"text": "MB1", "url": "https://example.org/mb1"},
+        "revision": {"id": "1", "url": "https://example.org/mb1"},
+        "language_origin": "original_japanese",
+        "authorship": "human",
+    }
+    w2 = {**w1, "id": "doc_mb_2", "native_id": "2", "title": "MB2", "url": "https://example.org/mb2"}
+    total = 120  # >= 96 rows so every-3rd-line sampling yields >= 32 samples (>4 KiB) to train zdict.
+    sentences = []
+    occs = []
+    for i in range(total):
+        txt = f"図書館で静かに長い物語の本を読みながらノートに感想を丁寧にまとめています。番号は{i:03d}番です。"
+        sentences.append({
+            "id": f"s_{i}",
+            "language": "ja",
+            "text": txt,
+            "text_sha256": hashlib.sha256(txt.encode("utf-8")).hexdigest(),
+        })
+        occs.append({"id": f"occ_{i}", "sentence_id": f"s_{i}", "work_id": "doc_mb_1", "ordinal": i})
+    z1 = _make_normalized_zip(tmp_path / "mb1.normalized.zip", [w1], sentences, occs, [])
+    target_indices = [1, TEXT_BLOCK_SIZE - 1, TEXT_BLOCK_SIZE + 2]
+    z2 = _make_normalized_zip(
+        tmp_path / "mb2.normalized.zip",
+        [w2],
+        [sentences[i] for i in target_indices],
+        [{"id": f"occ_late_{i}", "sentence_id": f"s_{i}", "work_id": "doc_mb_2", "ordinal": k} for k, i in enumerate(target_indices)],
+        [
+            {
+                "id": f"tr_late_{i}",
+                "sentence_id": f"s_{i}",
+                "occurrence_id": f"occ_late_{i}",
+                "language": "en",
+                "text": f"Late translation {i}.",
+                "license": lic,
+                "attribution": {"text": "MB2", "url": "https://example.org/mb2"},
+                "source_url": "https://example.org/mb2",
+                "alignment": "human",
+            }
+            for i in target_indices
+        ],
+    )
+    out_db = tmp_path / "mb_late_en.compact.sqlite3"
+    build_compact_database([z1, z2], out_db)
+
+    conn = sqlite3.connect(out_db)
+    zdict_bytes = conn.execute("SELECT v FROM meta WHERE k = 'zdict_text'").fetchone()[0]
+    conn.close()
+    assert len(zdict_bytes) > 0
+
+    with CompactCorpusReader(out_db) as r:
+        for i in range(total):
+            bid, off = divmod(i, TEXT_BLOCK_SIZE)
+            _, flags, _, txt = r._read_text_block(bid)[off]
+            assert txt == sentences[i]["text"]
+            assert bool(flags & FLAG_HAS_EN) is (i in target_indices)
+
+
+def test_compact_database_same_license_id_with_distinct_notices(tmp_path):
+    """Two works sharing a license ID (e.g. CC-BY-4.0) with different notices must coexist."""
+    def sent(sid: str, text: str) -> dict:
+        return {
+            "id": sid,
+            "language": "ja",
+            "text": text,
+            "text_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        }
+
+    base_lic = {"id": "CC-BY-4.0", "url": "https://creativecommons.org/licenses/by/4.0/"}
+    empty_notice_lic = {**base_lic, "notice": ""}
+    kokkai_lic = {**base_lic, "notice": "Distributed by NII under CC BY 4.0; JP Copyright Act Art. 40(1)."}
+
+    def work(wid: str, source_id: str, lic: dict) -> dict:
+        return {
+            "id": wid,
+            "source_id": source_id,
+            "native_id": wid,
+            "language": "ja",
+            "title": wid,
+            "url": f"https://example.org/{wid}",
+            "license": lic,
+            "attribution": {"text": source_id, "url": f"https://example.org/{wid}"},
+            "revision": {"id": "1"},
+            "language_origin": "original_japanese",
+            "authorship": "human",
+        }
+
+    s1 = sent("s1", "明日の会議は午前十時から始まります。")
+    s2 = sent("s2", "資料はすでに全員へ共有しました。")
+    s3 = sent("s3", "国民の生活を守るための議論を続けます。")
+    z = _make_normalized_zip(
+        tmp_path / "lic_notices.normalized.zip",
+        [work("w1", "kaken-ja", base_lic), work("w2", "hokkaido-ja", empty_notice_lic), work("w3", "kokkai-giji-ja", kokkai_lic)],
+        [s1, s2, s3],
+        [
+            {"id": "o1", "sentence_id": "s1", "work_id": "w1", "ordinal": 0},
+            {"id": "o2", "sentence_id": "s2", "work_id": "w2", "ordinal": 0},
+            {"id": "o3", "sentence_id": "s3", "work_id": "w3", "ordinal": 0},
+        ],
+        [],
+    )
+    out_db = tmp_path / "lic_notices.compact.sqlite3"
+    build_compact_database([z], out_db)
+
+    with CompactCorpusReader(out_db) as r:
+        assert r.summary["counts"]["licenses"] == 2
+        assert r.summary["counts"]["sentences"] == 3
+        lics_by_source = {r.get_sentence(i)["work"]["source_id"]: r.get_sentence(i)["work"]["license"] for i in range(3)}
+        assert lics_by_source["kaken-ja"] == base_lic
+        assert lics_by_source["hokkaido-ja"] == base_lic
+        assert lics_by_source["kokkai-giji-ja"] == kokkai_lic
+
+
+def test_compact_database_chunked_posting_max_sid_and_disjoint_range(tmp_path):
+    """Intersection across multi-chunk posting lists honors max_sid early exit and disjoint ranges."""
+    from manabi_sentence_db.compact_database import POSTING_CHUNK_SIZE
+
+    lic = {"id": "CC-BY-4.0", "url": "https://creativecommons.org/licenses/by/4.0/"}
+    w_early = {
+        "id": "w_early",
+        "source_id": "tatoeba-ja",
+        "native_id": "e1",
+        "language": "ja",
+        "title": "Early",
+        "url": "https://example.org/early",
+        "license": lic,
+        "attribution": {"text": "Early", "url": "https://example.org/early"},
+        "revision": {"id": "1"},
+        "language_origin": "original_japanese",
+        "authorship": "human",
+    }
+    w_late = {**w_early, "id": "w_late", "source_id": "wikipedia-ja", "native_id": "l1"}
+
+    # Build > POSTING_CHUNK_SIZE sentences so the posting list spans multiple Zstd chunks.
+    n_early = 5
+    n_late = POSTING_CHUNK_SIZE + 50
+    sents = []
+    occs = []
+    for i in range(n_early):
+        txt = f"図書館で静かに本を読みます{i}。"
+        sents.append({"id": f"se_{i}", "language": "ja", "text": txt, "text_sha256": hashlib.sha256(txt.encode()).hexdigest()})
+        occs.append({"id": f"oe_{i}", "sentence_id": f"se_{i}", "work_id": "w_early", "ordinal": i})
+    for i in range(n_late):
+        txt = f"図書館の歴史と日本の資料について詳しく解説する{i}。"
+        sents.append({"id": f"sl_{i}", "language": "ja", "text": txt, "text_sha256": hashlib.sha256(txt.encode()).hexdigest()})
+        occs.append({"id": f"ol_{i}", "sentence_id": f"sl_{i}", "work_id": "w_late", "ordinal": i})
+
+    z = _make_normalized_zip(tmp_path / "chunked.normalized.zip", [w_early, w_late], sents, occs, [])
+    out_db = tmp_path / "chunked.compact.sqlite3"
+    build_compact_database([z], out_db, fts_mode="zstd-postings")
+
+    with CompactCorpusReader(out_db) as r:
+        # Early source match stops at max_sid without scanning late chunks
+        early_res = r.search_with_meta("図書館", source_id="tatoeba-ja", limit=10)
+        assert early_res["total_estimate"] == n_early
+        assert len(early_res["results"]) == n_early
+        # Disjoint range: 解説 only exists in late source (wikipedia-ja), never in tatoeba-ja
+        disjoint = r.search_with_meta("解説", source_id="tatoeba-ja", limit=10)
+        assert disjoint["total_estimate"] == 0
+        assert disjoint["results"] == []
+
+
+
+
+
+
