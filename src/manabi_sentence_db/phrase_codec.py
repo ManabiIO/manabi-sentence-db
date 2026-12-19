@@ -99,8 +99,21 @@ class PhraseDecoder(BlockDecoder):
 
 class PostingDecoder:
     def __init__(self, plain, book):
+        import _manabi_phrases as codec
+
         self.decompress = plain.decompress
         self.book = book
+        self.decode_varints = getattr(codec, "decode_varints", None)
+        self.match = getattr(codec, "match_posting", None)
+
+    def packed(self, raw, compressed, first):
+        import _manabi_phrases as codec
+
+        if compressed and raw[0] == 0xA5:
+            data = codec.decode_gaps(self.book, raw[1:], first, 4096, True)
+        else:
+            data = self.decode_varints(self.decompress(raw) if compressed else raw, True)
+        return memoryview(data).cast("I")
 
     def gaps(self, data, first, limit, stream):
         import _manabi_phrases as codec

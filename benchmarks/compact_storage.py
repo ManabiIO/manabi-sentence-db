@@ -32,6 +32,9 @@ SEARCHES = (
     ("multiple_terms", "日本 東京", {}),
     ("exclusion", "写真 -撮らない", {}),
     ("mixed_language", "食べる en:bread", {}),
+    ("three_terms", "日本 東京 ある", {}),
+    ("deep_intersection", "日本 東京", {"offset": 500}),
+    ("mixed_group_sizes", "東京 京都", {}),
 )
 
 

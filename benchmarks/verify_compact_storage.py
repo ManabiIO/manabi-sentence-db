@@ -1,12 +1,15 @@
-"""Check every served record in a compact v3 through v7 repack against its v2 input."""
+"""Compare v3–v7 to the original v2, or a grouped v8 file to its v6 input."""
 
 from __future__ import annotations
 
 import argparse
 import json
+from bisect import bisect_left
 from concurrent.futures import ProcessPoolExecutor
+from itertools import chain, islice
 from pathlib import Path
 
+from manabi_sentence_db import term_locations
 from manabi_sentence_db.compact_codec import (
     DENSE_VERSION,
     OCCURRENCE_BLOCK_SIZE,
@@ -24,6 +27,7 @@ from manabi_sentence_db.compact_database import (
     _unpack_text_block,
 )
 from manabi_sentence_db.compact_terms import unpack_terms
+from manabi_sentence_db.grouped_index import FENCE_STRIDE, GROUPED_VERSION, split
 from manabi_sentence_db.phrase_codec import PHRASE_VERSION
 from manabi_sentence_db.resident_index import RESIDENT_VERSION
 from manabi_sentence_db.serialization import DataError
@@ -165,15 +169,99 @@ def _compare_tables(a, b):
         print(f"{table}: {rows:,} rows match", flush=True)
 
 
+def _check_groups(a, b, term, df, old, new):
+    if old == new:
+        return
+    head, tail, shift, cut = split(new)
+    if tail is None or term.startswith("_"):
+        raise DataError(f"Invalid grouped posting at {term!r}")
+    prefix = chain.from_iterable(_iter_posting_chunks(head, b._dctx_postings))
+    suffix = chain.from_iterable(_iter_posting_chunks(tail, b._dctx_postings))
+    count = 0
+    previous = None
+    for ids in _iter_posting_chunks(old, a._dctx_postings):
+        count += len(ids)
+        if ids[0] < cut:
+            stop = bisect_left(ids, cut)
+            if ids[:stop] != list(islice(prefix, stop)):
+                raise DataError(f"Prefix mismatch at {term!r}")
+            ids = ids[stop:]
+        groups = list(dict.fromkeys(sid >> shift for sid in ids))
+        if groups and groups[0] == previous:
+            groups.pop(0)
+        if groups:
+            previous = groups[-1]
+            if groups != list(islice(suffix, len(groups))):
+                raise DataError(f"Group mismatch at {term!r}")
+    if count != df or next(prefix, None) is not None or next(suffix, None) is not None:
+        raise DataError(f"Trailing posting data or incorrect count at {term!r}")
+
+
+def _verify_grouped(a, b, positions):
+    if b._sparse_terms:
+        expected = (
+            (key, i)
+            for i, (key,) in enumerate(
+                a.conn.execute("SELECT first_term FROM term_blocks ORDER BY first_term"), 1
+            )
+            if (i - 1) % FENCE_STRIDE == 0
+        )
+        actual = b.conn.execute("SELECT * FROM term_fences ORDER BY first_term")
+        if not all(left == right for left, right in zip(expected, actual, strict=True)):
+            raise DataError("Rare key directory differs")
+    for table in (
+        "meta",
+        "licenses",
+        "sources",
+        "text_blocks",
+        "work_blocks",
+        "occurrence_blocks",
+        "translations",
+        "term_blocks",
+        "hot_postings",
+    ):
+        sql = f"SELECT * FROM {table} ORDER BY rowid"
+        if table == "meta":
+            sql = "SELECT * FROM meta WHERE k NOT IN ('summary_json','schema_version') ORDER BY k"
+        elif table == "hot_postings":
+            sql = "SELECT * FROM hot_postings ORDER BY term"
+        rows = 0
+        before = "SELECT * FROM term_blocks ORDER BY first_term" if table == "term_blocks" else sql
+        for left, right in zip(a.conn.execute(before), b.conn.execute(sql), strict=True):
+            if table == "term_blocks":
+                left = left[0], term_locations.encode(rows, left[1], positions)
+            if table == "hot_postings" and left[:2] == right[:2]:
+                _check_groups(a, b, *left, right[2])
+            elif left != right:
+                raise DataError(f"Mismatch in {table} at {left[0]!r}")
+            rows += 1
+        print(f"{table}: {rows:,} rows match", flush=True)
+
+
 def verify(before, after, workers):
     with CompactCorpusReader(before) as a, CompactCorpusReader(after) as b:
         version = b.summary.get("schema_version")
         expected = dict(a.summary, schema_version=version)
         if b._refined:
             expected["work_block_size"] = REFINED_WORK_SIZE
+        if version == GROUPED_VERSION:
+            if a.summary["schema_version"] != STREAM_VERSION or expected != b.summary:
+                raise DataError("Expected v8 and its matching v6 input")
+            from manabi_sentence_db.resident_index import verified_index
+
+            verified_index(a, workers)
+            _verify_grouped(a, b, term_locations.locate(a))
+            return
         if (
             a.summary["schema_version"] != SCHEMA_VERSION
-            or version not in (DENSE_VERSION, REFINED_VERSION, PHRASE_VERSION, STREAM_VERSION, RESIDENT_VERSION)
+            or version
+            not in (
+                DENSE_VERSION,
+                REFINED_VERSION,
+                PHRASE_VERSION,
+                STREAM_VERSION,
+                RESIDENT_VERSION,
+            )
             or b.summary != expected
         ):
             raise DataError("Unexpected versions or corpus metadata")

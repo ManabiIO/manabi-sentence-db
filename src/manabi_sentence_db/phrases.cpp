@@ -411,21 +411,30 @@ void put16(std::vector<Byte> &out, U n) {
     out.push_back(n);
     out.push_back(n >> 8);
 }
-std::vector<Byte> pack_gaps(const Gaps *g, const Byte *p, Py_ssize_t n) {
-    U gaps[4096], count = 0, shift = 0, value = 0;
-    uint64_t sum = 0;
+// A skip chunk contains at most 4096 strictly increasing uint32 IDs.
+// Encoding needs gaps, while filtering needs the cumulative IDs.
+template <bool cumulative>
+U read_varints(const Byte *p, Py_ssize_t n, U *values, uint64_t &sum) {
+    U count = 0, shift = 0, value = 0;
     for (Py_ssize_t i = 0; i < n; ++i) {
         check(shift < 28 || (shift == 28 && p[i] < 16));
         value |= U(p[i] & 127) << shift;
         shift += 7;
         if (p[i] < 128) {
             check(count < 4096 && (!count || value));
-            gaps[count++] = value;
             sum += value;
+            values[count++] = cumulative ? U(sum) : value;
             shift = value = 0;
         }
     }
-    check(!shift && count >= 2 && sum <= UINT32_MAX);
+    check(!shift && count && sum <= UINT32_MAX);
+    return count;
+}
+std::vector<Byte> pack_gaps(const Gaps *g, const Byte *p, Py_ssize_t n) {
+    U gaps[4096];
+    uint64_t sum = 0;
+    U count = read_varints<false>(p, n, gaps, sum);
+    check(count >= 2);
     U initial = U((sum - gaps[0]) / (count - 1));
     uint64_t avg = uint64_t(initial) * 16;
     Byte contexts[4096];
@@ -478,13 +487,46 @@ PyObject *encode_gaps(PyObject *, PyObject *args) {
         return PyErr_Format(PyExc_ValueError, "%s", ex.what());
     }
 }
+// Packed IDs use native byte order only inside this process. They are never
+// written back to SQLite. Only the driving posting needs Python integers.
+PyObject *posting_result(const U *values, U count, bool packed) {
+    if (packed)
+        return PyBytes_FromStringAndSize(reinterpret_cast<const char *>(values), count * sizeof(U));
+    auto result = PyList_New(count);
+    if (!result)
+        return nullptr;
+    for (U i = 0; i < count; ++i) {
+        auto item = PyLong_FromUnsignedLong(values[i]);
+        if (!item) {
+            Py_DECREF(result);
+            return nullptr;
+        }
+        PyList_SET_ITEM(result, i, item);
+    }
+    return result;
+}
+PyObject *decode_varints(PyObject *, PyObject *args) {
+    const Byte *p;
+    Py_ssize_t n;
+    int packed;
+    if (!PyArg_ParseTuple(args, "y#p", &p, &n, &packed))
+        return nullptr;
+    try {
+        U values[4096];
+        uint64_t sum = 0;
+        U count = read_varints<true>(p, n, values, sum);
+        return posting_result(values, count, packed);
+    } catch (const std::exception &ex) {
+        return PyErr_Format(PyExc_ValueError, "%s", ex.what());
+    }
+}
 PyObject *decode_gaps(PyObject *, PyObject *args) {
     PyObject *model;
     const Byte *p;
     Py_ssize_t n;
     U first;
-    int limit;
-    if (!PyArg_ParseTuple(args, "Oy#Ii", &model, &p, &n, &first, &limit))
+    int limit, packed = 0;
+    if (!PyArg_ParseTuple(args, "Oy#Ii|p", &model, &p, &n, &first, &limit, &packed))
         return nullptr;
     auto g = static_cast<Gaps *>(PyCapsule_GetPointer(model, gap_name));
     if (!g)
@@ -523,21 +565,51 @@ PyObject *decode_gaps(PyObject *, PyObject *args) {
         }
         if (wanted == count)
             check(n == 10 && state == 65536);
-        auto result = PyList_New(wanted);
-        if (!result)
-            return nullptr;
-        for (U i = 0; i < wanted; ++i) {
-            auto item = PyLong_FromUnsignedLong(values[i]);
-            if (!item) {
-                Py_DECREF(result);
-                return nullptr;
-            }
-            PyList_SET_ITEM(result, i, item);
-        }
-        return result;
+        return posting_result(values, wanted, packed);
     } catch (const std::exception &ex) {
         return PyErr_Format(PyExc_ValueError, "%s", ex.what());
     }
+}
+// Merge a sorted candidate slice with the current filter chunk. Return
+// references to the original candidate IDs, including any repeated hits.
+PyObject *match_posting(PyObject *, PyObject *args) {
+    const Byte *p;
+    Py_ssize_t n, start, end;
+    PyObject *items;
+    if (!PyArg_ParseTuple(args, "y#O!nn", &p, &n, &PyList_Type, &items, &start, &end))
+        return nullptr;
+    if (n % sizeof(U) || n > 4096 * Py_ssize_t(sizeof(U)) ||
+        start < 0 || end < start || end > PyList_GET_SIZE(items))
+        return PyErr_Format(PyExc_ValueError, "Invalid posting slice");
+    auto result = PyList_New(0);
+    if (!result)
+        return nullptr;
+    const Byte *stop = p + n;
+    for (auto i = start; i < end && p < stop; ++i) {
+        auto item = PyList_GET_ITEM(items, i);
+        if (!PyLong_CheckExact(item)) {
+            Py_DECREF(result);
+            return PyErr_Format(PyExc_TypeError, "Expected integer sentence IDs");
+        }
+        auto sid = PyLong_AsUnsignedLong(item);
+        if (PyErr_Occurred()) {
+            Py_DECREF(result);
+            return nullptr;
+        }
+        while (p < stop) {
+            U value;
+            std::memcpy(&value, p, sizeof(value));
+            if (value >= sid) {
+                if (value == sid && PyList_Append(result, item) < 0) {
+                    Py_DECREF(result);
+                    return nullptr;
+                }
+                break;
+            }
+            p += sizeof(value);
+        }
+    }
+    return result;
 }
 // Locate a single work row without materializing the other JSON documents.
 PyObject *work_line(PyObject *, PyObject *args) {
@@ -562,6 +634,8 @@ PyObject *work_line(PyObject *, PyObject *args) {
 #include "resident_index.hpp"
 
 PyMethodDef methods[] = {{"index_create", resident::create, METH_VARARGS, nullptr},
+                         {"group_posting", resident::group_posting, METH_VARARGS, nullptr},
+                         {"row_mask", resident::row_mask, METH_VARARGS, nullptr},
                          {"index_scan", resident::scan, METH_VARARGS, nullptr},
                          {"index_append", resident::append, METH_VARARGS, nullptr},
                          {"index_finish", resident::finish, METH_VARARGS, nullptr},
@@ -573,6 +647,8 @@ PyMethodDef methods[] = {{"index_create", resident::create, METH_VARARGS, nullpt
                          {"gap_load", gap_load, METH_VARARGS, nullptr},
                          {"encode_gaps", encode_gaps, METH_VARARGS, nullptr},
                          {"decode_gaps", decode_gaps, METH_VARARGS, nullptr},
+                         {"decode_varints", decode_varints, METH_VARARGS, nullptr},
+                         {"match_posting", match_posting, METH_VARARGS, nullptr},
                          {"load", load, METH_VARARGS, nullptr},
                          {"encode", transform<true>, METH_VARARGS, nullptr},
                          {"decode", transform<false>, METH_VARARGS, nullptr},

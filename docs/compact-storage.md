@@ -1,10 +1,158 @@
 # Compact sentence storage
 
-Use [lean v6](#lean-v6) for a **3.671 GB** SQLite file with all 61,196,048
-sentences and immediate, disk-backed search. The measured single-reader
-process peaked at **80.7 MB**. Keep memory mapping off (the default).
-The [v7 experiment](#v7-resident-search-index) trades disk space for over
-a gigabyte of RAM per search process. Avoid it on memory-constrained hosts.
+Use **[v8](#v8-disk-backed-search)** for the smallest disk-backed build
+tested here. It holds all 61,196,048 sentences in **3,216,736,256 bytes**
+(3.217 GB, 2.996 GiB). This saves **51.26%** against the 6.600 GB
+original and another **454,393,856 bytes** against [lean v6](#lean-v6).
+There is no sidecar and no startup scan. Keep mapping off, the default.
+
+## V8 disk-backed search
+
+The selected file is `manabi-contemporary-learner-k80-en.v8-sparse.sqlite3`.
+SHA-256 is `bcd86e090c65525995bce2dda35539461e618c9ace44595ceaeae703f09f14d3`.
+Use the current reader with its rebuilt C++17 extension. The file stays
+immutable. The reader also supports the older formats for rollback.
+
+### How the index works
+
+* Frequent Japanese terms still have exact document counts. Each list
+  starts with exact sentence IDs through the first 2,097,152 sentences
+  and at least the first 96 hits. The remaining entries identify groups
+  of 8, 32 or 128 sentences, depending on frequency. All boundaries are
+  aligned. The converter retains an exact list if grouping costs more.
+  Source, English and translation filters stay exact.
+* A search intersects the lists in order. The reader decompresses only
+  the candidate ranges and checks whole script runs before a match counts
+  toward the scan limit, sort order or page. This also distinguishes
+  東京 from 東京駅. At most 16 intersections per reader retain the first
+  1,024 confirmed 32-bit IDs each. A deeper request resumes after the last
+  confirmed ID. Per-query exclusions, length limits and ranking still run.
+  The native filter uses sorted IDs occupying at most 16 KiB per active
+  secondary chunk. The reader caches up to 32 small translation records
+  and returns fresh attribution and license dictionaries on each read.
+* Rare terms keep exact postings. In 293,396 of 300,756 blocks the spelling
+  is recovered from a character offset and length in the first matching
+  sentence. A four-bit tag skips unlikely candidates. A full string
+  comparison resolves collisions. Long offsets and unsuitable records
+  retain the v6 representation. The SQLite directory stores every 16th
+  block key, limiting each predecessor search to 16 adjacent rows.
+* The first grouped trial used 3.270 GB. Referencing rare spellings saved
+  47.6 MB of payload. Extending the exact prefix improved common two-word
+  searches. The resulting file used 3.226 GB. The sparse directory saved
+  a further 9.14 MB. Larger groups for the most frequent terms cost too
+  much latency on intersections in the second half of the corpus.
+
+### Build and verify
+
+Start with the [lean v6 build](#lean-v6) and a new module directory.
+Conversion and exhaustive verification both reconstruct the frequent
+index **offline** to certify that the tokenizer reproduces every posting.
+Allow several GB of build RAM. A custom tokenizer with different postings
+will fail this check. The serving process uses only the completed file.
+
+```sh
+mkdir -p build
+native="$PWD/build/compact-v8"
+uv run --locked python -m manabi_sentence_db.build_phrase_codec "$native"
+export PYTHONPATH="$native${PYTHONPATH:+:$PYTHONPATH}"
+stem=data/research/serving-compact-20261216/manabi-contemporary-learner-k80-en
+lean="$stem.v6-lean.sqlite3"
+target="$stem.v8-sparse.sqlite3"
+uv run --locked python -m manabi_sentence_db.repack_compact "$lean" "$target" --grouped --workers 6
+uv run --locked python benchmarks/verify_compact_storage.py "$lean" "$target" --workers 6
+uv run --locked python benchmarks/compact_memory.py "$target"
+uv run --locked python benchmarks/compact_memory.py "$target" --readers 8
+uv run --locked python benchmarks/compact_storage.py --baseline "$stem.compact.sqlite3" --candidate "$target" --rounds 100
+```
+
+The measured file was built in stages. SQLite integrity and 256 samples
+passed. All 238,119 frequent script-run lists matched the text during
+conversion. The audit compared all 239,800 hot lists, every rare block
+and every non-index table with the checked lean v6 input. The final
+directory change preserved every table row and all 18,798 directory
+entries were checked. Additional comparisons covered 3,000 random sentence
+reads, 6,000 rare keys, 750 searches, 200 deeper pages and 14 broader
+queries. All returned identical results.
+
+### V8 memory and latency
+
+Each run started a new process on the same Mac. Each reader ran
+16 searches and 7,100 scattered primary citation reads. Values are process
+high-water marks including Python, in decimal MB. Threads share the models.
+Three single-reader runs peaked at 78.5, 81.0 and 86.3 MB. The table shows
+the median single-reader run and one eight-reader run. File cache outside
+the process, other processes and overlapping deployments use additional
+memory.
+
+| Readers | Before open | After open | After searches | Overall peak | Slowest open |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 29.3 | 73.0 | 79.8 | 81.0 | 41.7 ms |
+| 8 | 29.1 | 84.7 | 136.4 | 142.5 | 56.9 ms |
+
+The results below are 100 paired rounds against archived v2 and lean v6
+readers. Fresh means empty per-reader caches. Repeat measures immediate
+reuse. Times exclude connection setup. The filesystem cache was
+uncontrolled. These measurements cover SQLite citation retrieval.
+The [I+1 scope](#i1-scope) section explains what the Django service
+handles separately.
+
+All 19 workloads improved over v2 at the median and p95 for both fresh
+and repeated reads. Relative to lean v6, the largest fresh median cost
+was the offset-500 search for 日本 東京, from 17.55 to 27.48 ms. Its
+repeat fell from 7.67 to 1.35 ms. Source filtering and a mixed-resolution
+intersection also added about 1.3–1.4 ms on a fresh reader. Keep lean v6
+available for workloads dominated by deep, uncached intersections.
+Checking candidate text can require extra random reads when filesystem
+pages are cold. The benchmarks do not establish a cold-disk guarantee.
+
+The three-term case is 日本 東京 ある and the mixed-resolution case is
+東京 京都. The CLI uses the current reader on both sides, so its baseline
+also benefits from the native posting improvements. The archived-reader
+comparisons below isolate the change from the prior code and data together.
+
+| Workload | Fresh p50, v2 (`6dee9de`) → v8 (ms) | Fresh p95 | Repeat p50 | Repeat p95 |
+| --- | ---: | ---: | ---: | ---: |
+| japanese | 2.523 → 1.612 | 2.877 → 1.898 | 0.732 → 0.213 | 0.842 → 0.252 |
+| common_term | 4.107 → 1.484 | 4.961 → 1.719 | 2.366 → 0.201 | 2.939 → 0.258 |
+| source | 10.724 → 3.556 | 12.599 → 5.500 | 8.132 → 0.815 | 8.947 → 0.926 |
+| rare | 2.656 → 1.837 | 3.002 → 2.126 | 0.518 → 0.212 | 0.584 → 0.250 |
+| cold_term | 3.023 → 2.156 | 3.407 → 2.553 | 0.341 → 0.189 | 0.385 → 0.210 |
+| common_translation | 13.333 → 2.113 | 15.157 → 2.389 | 12.001 → 0.898 | 14.085 → 1.012 |
+| japanese_inflection | 3.572 → 2.067 | 4.075 → 2.443 | 0.846 → 0.320 | 0.959 → 0.380 |
+| english_phrase | 6.041 → 1.356 | 6.616 → 1.614 | 4.954 → 0.466 | 5.574 → 0.594 |
+| filtered | 19.428 → 3.721 | 22.423 → 4.128 | 15.007 → 1.617 | 18.835 → 1.785 |
+| paging | 10.990 → 5.784 | 17.267 → 6.691 | 3.056 → 1.060 | 3.524 → 1.250 |
+| multiple_terms | 5.928 → 2.143 | 7.721 → 2.434 | 3.878 → 0.523 | 4.283 → 0.622 |
+| exclusion | 2.247 → 1.435 | 2.462 → 1.759 | 0.796 → 0.274 | 0.930 → 0.364 |
+| mixed_language | 4.696 → 0.856 | 5.189 → 1.034 | 4.093 → 0.234 | 4.352 → 0.291 |
+| three_terms | 182.421 → 31.933 | 200.992 → 38.036 | 179.022 → 0.619 | 209.087 → 0.701 |
+| deep_intersection | 41.170 → 28.355 | 46.007 → 35.786 | 22.633 → 1.377 | 24.793 → 1.710 |
+| mixed_group_sizes | 6.562 → 4.526 | 7.488 → 5.321 | 3.554 → 0.436 | 3.997 → 0.489 |
+| scattered_reads | 6.966 → 3.853 | 8.283 → 4.419 | 1.492 → 0.341 | 1.872 → 0.506 |
+| primary_citation_hydration | 1.216 → 0.917 | 1.413 → 1.288 | 0.200 → 0.055 | 0.234 → 0.064 |
+| scattered_100_citations | 8.734 → 5.061 | 10.016 → 6.240 | 1.193 → 0.280 | 1.375 → 0.311 |
+
+| Workload | Fresh p50, lean v6 (`785a131`) → v8 (ms) | Fresh p95 | Repeat p50 | Repeat p95 |
+| --- | ---: | ---: | ---: | ---: |
+| japanese | 1.499 → 1.543 | 3.785 → 4.066 | 0.303 → 0.209 | 0.461 → 0.307 |
+| common_term | 1.326 → 1.364 | 2.619 → 3.001 | 0.255 → 0.192 | 0.500 → 0.322 |
+| source | 2.132 → 3.438 | 4.985 → 6.809 | 0.939 → 0.800 | 1.238 → 1.260 |
+| rare | 1.695 → 1.755 | 4.191 → 2.790 | 0.311 → 0.206 | 0.476 → 0.279 |
+| cold_term | 1.981 → 2.021 | 4.894 → 3.644 | 0.176 → 0.183 | 0.416 → 0.217 |
+| common_translation | 2.649 → 1.991 | 5.331 → 5.737 | 1.627 → 0.889 | 2.039 → 1.149 |
+| japanese_inflection | 1.916 → 1.972 | 3.415 → 2.669 | 0.408 → 0.308 | 0.780 → 0.390 |
+| english_phrase | 1.240 → 1.245 | 2.471 → 1.849 | 0.495 → 0.452 | 0.625 → 0.649 |
+| filtered | 7.409 → 3.603 | 13.066 → 6.541 | 5.488 → 1.597 | 8.690 → 2.152 |
+| paging | 6.035 → 5.657 | 10.881 → 8.498 | 1.682 → 1.056 | 3.459 → 1.562 |
+| multiple_terms | 2.706 → 2.029 | 4.870 → 3.455 | 1.293 → 0.514 | 2.644 → 0.627 |
+| exclusion | 1.334 → 1.372 | 2.362 → 1.829 | 0.328 → 0.268 | 0.427 → 0.325 |
+| mixed_language | 1.046 → 0.804 | 2.978 → 1.198 | 0.646 → 0.228 | 1.401 → 0.323 |
+| three_terms | 55.917 → 30.924 | 102.448 → 60.883 | 53.153 → 0.622 | 79.114 → 0.746 |
+| deep_intersection | 17.554 → 27.476 | 50.317 → 53.033 | 7.671 → 1.348 | 19.523 → 1.614 |
+| mixed_group_sizes | 2.971 → 4.399 | 6.477 → 9.925 | 1.035 → 0.430 | 1.589 → 1.068 |
+| scattered_reads | 3.614 → 3.684 | 9.399 → 12.304 | 0.333 → 0.335 | 0.451 → 0.486 |
+| primary_citation_hydration | 0.815 → 0.852 | 1.540 → 1.763 | 0.169 → 0.053 | 0.210 → 0.062 |
+| scattered_100_citations | 4.744 → 4.838 | 10.804 → 13.222 | 0.271 → 0.279 | 0.350 → 0.391 |
 
 ## Lean v6
 

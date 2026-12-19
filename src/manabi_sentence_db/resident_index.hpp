@@ -330,4 +330,105 @@ PyObject *finish(PyObject *, PyObject *args) {
         return PyErr_Format(PyExc_ValueError, "%s", ex.what());
     }
 }
+// Find whole script runs in up to 32 newline-delimited UTF-16LE sentences.
+// Reuse the exact tokenizer that certified the posting lists at build time.
+PyObject *row_mask(PyObject *, PyObject *args) {
+    PyObject *keys;
+    const Byte *p;
+    Py_ssize_t n;
+    if (!PyArg_ParseTuple(args, "O!y#", &PyTuple_Type, &keys, &p, &n))
+        return nullptr;
+    try {
+        check(n % 2 == 0 && PyTuple_GET_SIZE(keys) > 0);
+        U mask = UINT32_MAX;
+        for (Py_ssize_t k = 0; k < PyTuple_GET_SIZE(keys) && mask; ++k) {
+            auto key = PyTuple_GET_ITEM(keys, k);
+            check(PyBytes_Check(key));
+            auto term = reinterpret_cast<const Byte *>(PyBytes_AS_STRING(key));
+            auto size = PyBytes_GET_SIZE(key);
+            check(size >= 2 && size % 2 == 0);
+            U found = 0, bit = 1;
+            U first = word(term);
+            int type = Index::family(first);
+            check(type);
+            for (Py_ssize_t i = 0; i < n; i += 2) {
+                U c = word(p + i);
+                if (c == 10) {
+                    bit <<= 1;
+                    check(bit);
+                } else if (c == first && (mask & bit) && i <= n - size &&
+                           (!i || Index::family(word(p + i - 2)) != type) &&
+                           (i + size == n || Index::family(word(p + i + size)) != type) &&
+                           std::memcmp(p + i, term, size) == 0) {
+                    found |= bit;
+                }
+            }
+            mask &= found;
+        }
+        return PyLong_FromUnsignedLong(mask);
+    } catch (const std::exception &ex) {
+        return PyErr_Format(PyExc_ValueError, "%s", ex.what());
+    }
+}
+// Build a v8 posting from decoded, native-order v6 chunks. Preserve early
+// hits verbatim, then keep the distinct groups that contain later hits.
+PyObject *group_posting(PyObject *, PyObject *args) {
+    PyObject *model, *chunks;
+    U shift, cutoff;
+    if (!PyArg_ParseTuple(args, "OO!II", &model, &PyTuple_Type, &chunks, &shift, &cutoff))
+        return nullptr;
+    auto gaps = static_cast<const Gaps *>(PyCapsule_GetPointer(model, gap_name));
+    if (!gaps)
+        return nullptr;
+    try {
+        check(shift >= 1 && shift <= 8 && cutoff % (1u << shift) == 0);
+        Posting head, tail;
+        Buffer a, b;
+        // Scratch grows with the portion being built, never the corpus.
+        auto append = [](Posting &list, Buffer &bytes, U value) {
+            if (list.used + 5 > bytes.size()) {
+                bytes.resize(std::max(size_t(128), bytes.size() * 2));
+                list.data = bytes.data();
+                list.capacity = bytes.size();
+            }
+            list.add(value);
+        };
+        U last = 0;
+        for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(chunks); ++i) {
+            auto part = PyTuple_GET_ITEM(chunks, i);
+            check(PyBytes_Check(part));
+            auto p = PyBytes_AS_STRING(part);
+            auto n = PyBytes_GET_SIZE(part);
+            check(n > 0 && n <= 4096 * 4 && n % 4 == 0);
+            for (Py_ssize_t j = 0; j < n; j += 4) {
+                U sid;
+                std::memcpy(&sid, p + j, sizeof(sid));
+                check((!i && !j) || sid > last);
+                last = sid;
+                if (head.count < 96 && sid >= cutoff) {
+                    check(sid <= UINT32_MAX - (1u << shift));
+                    cutoff = ((sid >> shift) + 1) << shift;
+                }
+                if (sid < cutoff)
+                    append(head, a, sid);
+                else
+                    append(tail, b, sid >> shift);
+            }
+        }
+        auto prefix = head.pack(*gaps, head.count);
+        if (!tail.count)
+            return PyBytes_FromStringAndSize(reinterpret_cast<char *>(prefix.data()), prefix.size());
+        auto suffix = tail.pack(*gaps, tail.count);
+        Buffer out{2, Byte(shift)};
+        put16(out, cutoff);
+        put16(out, cutoff >> 16);
+        put16(out, prefix.size());
+        put16(out, prefix.size() >> 16);
+        out.insert(out.end(), prefix.begin(), prefix.end());
+        out.insert(out.end(), suffix.begin(), suffix.end());
+        return PyBytes_FromStringAndSize(reinterpret_cast<char *>(out.data()), out.size());
+    } catch (const std::exception &ex) {
+        return PyErr_Format(PyExc_ValueError, "%s", ex.what());
+    }
+}
 } // namespace resident

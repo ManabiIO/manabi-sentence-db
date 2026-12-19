@@ -127,7 +127,7 @@ def shared(conn, key, dictionaries, sentences):
         return index
 
 
-def write_resident(db, reader, workers):
+def verified_index(reader, workers):
     from .compact_database import _iter_posting_chunks
 
     terms = _terms(reader.conn)
@@ -146,6 +146,11 @@ def write_resident(db, reader, workers):
             for left, right in zip(original, derived, strict=True):
                 if left != right:
                     raise DataError(f"Cannot regenerate posting for {term!r}")
+    return index
+
+
+def write_resident(db, reader, workers):
+    index = verified_index(reader, workers)
     db.execute("INSERT INTO meta VALUES ('resident_sha256',?)", (_digest(index),))
     del index
     db.execute("INSERT INTO meta SELECT * FROM old.meta WHERE k='zdict_term_blocks'")

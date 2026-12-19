@@ -1,4 +1,4 @@
-"""Repack an immutable zstd-postings bundle by one generation (v2 through v7)."""
+"""Repack an immutable zstd-postings bundle by one generation (v2 through v8)."""
 
 from __future__ import annotations
 
@@ -34,6 +34,7 @@ from .compact_database import (
     _unpack_text_block,
     verify_compact_database,
 )
+from .grouped_index import GROUPED_VERSION, write_grouped
 from .phrase_codec import PHRASE_VERSION
 from .resident_index import RESIDENT_VERSION, write_resident
 from .serialization import DataError, canonical_json
@@ -198,13 +199,14 @@ def _copy_payloads(db, reader, workers):
 
 
 def _prepare_output(db, reader, version, *, lean=False):
-    refined = version in (REFINED_VERSION, PHRASE_VERSION, STREAM_VERSION, RESIDENT_VERSION)
+    refined = version in (REFINED_VERSION, PHRASE_VERSION, STREAM_VERSION, RESIDENT_VERSION, GROUPED_VERSION)
     user_version = {
         DENSE_VERSION: 103,
         REFINED_VERSION: 104,
         PHRASE_VERSION: 105,
         STREAM_VERSION: 106,
         RESIDENT_VERSION: 107,
+        GROUPED_VERSION: 108,
     }[version]
     db.executescript(f"""
         PRAGMA page_size=32768;
@@ -217,7 +219,7 @@ def _prepare_output(db, reader, version, *, lean=False):
         CREATE TABLE work_blocks(block_id INTEGER PRIMARY KEY,zblob BLOB NOT NULL);
         CREATE TABLE translations(sid INTEGER PRIMARY KEY,zblob BLOB NOT NULL);
         CREATE TABLE hot_postings(term TEXT UNIQUE NOT NULL,df INTEGER NOT NULL,blob BLOB NOT NULL);
-        CREATE TABLE term_blocks(first_term TEXT PRIMARY KEY,zblob BLOB NOT NULL)
+        CREATE TABLE term_blocks(first_term TEXT {"NOT NULL" if version == GROUPED_VERSION else "PRIMARY KEY"},zblob BLOB NOT NULL)
             {"" if refined else "WITHOUT ROWID"};
     """)
     db.execute("ATTACH DATABASE ? AS old", (reader.path.as_uri() + "?mode=ro&immutable=1",))
@@ -291,8 +293,9 @@ def repack(
     streams: bool = False,
     resident: bool = False,
     lean: bool = False,
+    grouped: bool = False,
 ) -> dict:
-    if sum((refine, phrases, streams, resident, lean)) > 1:
+    if sum((refine, phrases, streams, resident, lean, grouped)) > 1:
         raise DataError("Choose one conversion per invocation")
     if workers < 1 or not 1 <= level <= 19:
         raise DataError("Expected positive worker count and compression level 1–19")
@@ -307,7 +310,12 @@ def repack(
             CompactCorpusReader(source, preload_index=False) as reader,
             closing(sqlite3.connect(stage.as_uri(), uri=True)) as db,
         ):
-            if lean:
+            if grouped:
+                if reader.summary.get("schema_version") != STREAM_VERSION:
+                    raise DataError("Grouped conversion requires compact-serving-v6")
+                _prepare_output(db, reader, GROUPED_VERSION)
+                write_grouped(db, reader, workers)
+            elif lean:
                 if reader.summary.get("schema_version") != STREAM_VERSION:
                     raise DataError("Lean conversion requires compact-serving-v6")
                 from .lean_compact import write_lean
@@ -370,6 +378,9 @@ def main():
     )
     parser.add_argument(
         "--lean", action="store_true", help="Resize v6 dictionaries and keep search on disk"
+    )
+    parser.add_argument(
+        "--grouped", action="store_true", help="Convert v6 to disk-backed v8 group postings"
     )
     args = parser.parse_args()
     print(json.dumps(repack(**vars(args)), indent=2))

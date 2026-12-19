@@ -1296,6 +1296,110 @@ def test_stream_rare_selective_lookup(phrase_codec):
         decoder.decompress(blob[:-2])
 
 
+def test_sparse_fences_match_indexed_predecessors():
+    from contextlib import closing
+
+    from manabi_sentence_db.grouped_index import rare_block, write_fences
+
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.execute("CREATE TABLE term_blocks(first_term TEXT NOT NULL, zblob BLOB)")
+        rows = [(f"あ{i:03}", bytes([i])) for i in range(0, 110, 2)]
+        db.executemany("INSERT INTO term_blocks VALUES (?,?)", rows)
+        write_fences(db)
+        for term in ["a", *(f"あ{i:03}" for i in range(112)), "最後"]:
+            expected = db.execute(
+                "SELECT zblob,first_term FROM term_blocks WHERE first_term<=? "
+                "ORDER BY first_term DESC LIMIT 1",
+                (term,),
+            ).fetchone()
+            assert rare_block(db, term) == expected
+
+
+def test_confirmed_intersections_resume_and_stay_bounded(monkeypatch):
+    from collections import OrderedDict
+    from itertools import islice
+    from types import SimpleNamespace
+
+    from manabi_sentence_db import grouped_index
+
+    starts = []
+
+    def visit(reader, rows, low, high):
+        starts.append(low)
+        yield from range(low, high + 1)
+
+    monkeypatch.setattr(grouped_index, "_later", visit)
+    reader = SimpleNamespace(_group_hits=OrderedDict())
+
+    def matches(term):
+        return grouped_index._confirmed(reader, [(term, b"", 3)], 2048, 4096)
+
+    assert list(islice(matches("東京"), 3)) == [2048, 2049, 2050]
+    assert list(matches("東京")) == list(range(2048, 4097))
+    assert list(matches("東京")) == list(range(2048, 4097))
+    assert starts == [2048, 2051, 3072]
+    for i in range(20):
+        assert next(matches(str(i))) == 2048
+    assert len(reader._group_hits) == 16
+
+
+def test_rare_location_collision_and_long_offset(phrase_codec):
+    import struct
+    from types import SimpleNamespace
+
+    from manabi_sentence_db import term_locations
+    from manabi_sentence_db.stream_codec import RareDecoder
+
+    model = phrase_codec.gap_load(struct.pack("<32H", *range(128, 4097, 128)) * 32)
+    # Force the same directory tag for two keys in different sentences.
+    tag = term_locations._tag(b"abc", 3)
+    key = next(
+        f"{n:03}" for n in range(1000) if term_locations._tag(f"{n:03}".encode(), 3) == tag
+    )
+    payload = phrase_codec.pack_lists(model, bytes([3, 1, 1, 1, 0, 1, 2]))
+    original = struct.pack("<BH", 3, 8) + bytes(8) + payload
+    positions = bytes([0, 255, tag, 1, tag, 2])
+    blob = term_locations.encode(0, original, positions)
+    assert blob[0] == 131
+    block = SimpleNamespace(texts=["first", "🍵abc", "京都" + key])
+    reader = SimpleNamespace(
+        _dctx_terms=RareDecoder({"streams": model}, zstandard.ZstdDecompressor()),
+        _read_text_block=lambda _: block,
+    )
+    assert term_locations.lookup(reader, "first", blob, key, key.encode()) == (1, b"\0\2")
+    block.texts[2] = "京都abc"
+    assert term_locations.lookup(reader, "first", blob, key, key.encode()) is None
+    assert term_locations.encode(0, original, positions[:-1] + b"\xff") == original
+
+
+def test_native_group_matching_and_boundaries(phrase_codec):
+    import struct
+
+    from manabi_sentence_db.compact_database import (
+        _ChunkedPostingMembership,
+        _encode_varints,
+        _pack_posting_blob,
+    )
+    from manabi_sentence_db.phrase_codec import PostingDecoder
+
+    codec = phrase_codec
+    raw = "東京駅\n東京都の京都\n東京と京都\n🍵東京\n東東京".encode("utf-16le")
+    terms = ("東京".encode("utf-16le"), "京都".encode("utf-16le"))
+    assert codec.row_mask(terms, raw) == 4
+    assert codec.row_mask(terms[:1], raw) == 12
+    ids = list(range(0, 18000, 2))
+    blob = _pack_posting_blob(ids, zstandard.ZstdCompressor())
+    model = codec.gap_load(struct.pack("<32H", *range(128, 4097, 128)) * 32)
+    tester = _ChunkedPostingMembership(blob, PostingDecoder(zstandard.ZstdDecompressor(), model))
+    assert list(tester.within(8189, 8195)) == [8190, 8192, 8194]
+    assert list(tester.matching([0, 2, 2, 3, 8192, 18000])) == [0, 2, 2, 8192]
+    assert len(tester._cache) == 1
+    assert next(iter(tester._cache.values())).nbytes <= 16384
+    for invalid in (b"\x80", b"\0\0", _encode_varints(range(4097))):
+        with pytest.raises(ValueError):
+            codec.decode_varints(invalid, True)
+
+
 def test_page_packing_preserves_every_record():
     from manabi_sentence_db.stream_codec import _packed_rows
 
@@ -1354,12 +1458,17 @@ def test_resident_script_runs_chunk_boundaries_and_integrity(tmp_path, phrase_co
         "attribution": {"text": "Example", "url": "https://example.org"},
     }
     sentences, occurrences = [], []
+    rng = random.Random(87)
     for i in range(4171):
         text = f"図書館。図書館から東京へ。ABC42、カレー、🍵。{i}。"
         if i % 3 == 1:
             text += "写真。"
         if i % 17 == 1:
             text += "東京駅。"
+        if rng.randrange(6) == 0:
+            text += "仕事。"
+        if rng.randrange(4) == 0:
+            text += "電車。"
         sentences.append(
             {
                 "id": f"s{i}",
@@ -1369,7 +1478,23 @@ def test_resident_script_runs_chunk_boundaries_and_integrity(tmp_path, phrase_co
             }
         )
         occurrences.append({"id": f"o{i}", "sentence_id": f"s{i}", "work_id": "w", "ordinal": i})
-    archive = _make_normalized_zip(tmp_path / "index.zip", [work], sentences, occurrences, [])
+    translations = [
+        {
+            "id": f"tr{i}",
+            "sentence_id": f"s{i}",
+            "occurrence_id": f"o{i}",
+            "language": "en",
+            "text": f"Library number {i}",
+            "license": work["license"],
+            "attribution": work["attribution"],
+            "source_url": work["url"],
+            "alignment": "human",
+        }
+        for i in range(40)
+    ]
+    archive = _make_normalized_zip(
+        tmp_path / "index.zip", [work], sentences, occurrences, translations
+    )
     v2, v3, v4, v5, v6, v7 = [tmp_path / str(i) for i in range(2, 8)]
     build_compact_database([archive], v2, fts_mode="zstd-postings")
     for previous, current, options in (
@@ -1382,6 +1507,29 @@ def test_resident_script_runs_chunk_boundaries_and_integrity(tmp_path, phrase_co
         repack(previous, current, workers=2, **options)
     lean = tmp_path / "lean"
     repack(v6, lean, workers=2, lean=True)
+    v8 = tmp_path / "v8"
+    with monkeypatch.context() as patch:
+        patch.setattr("manabi_sentence_db.grouped_index._PREFIX", 128)
+        repack(lean, v8, workers=2, grouped=True)
+    with CompactCorpusReader(lean) as old, CompactCorpusReader(v8) as new:
+        assert new.conn.execute("PRAGMA user_version").fetchone()[0] == 108
+        assert new.conn.execute(
+            "SELECT count(*) FROM hot_postings WHERE substr(blob,1,1)=X'02'"
+        ).fetchone()[0] > 0
+        for query in ("仕事", "電車 仕事", "電車 東京", "写真 仕事", "電車 source:tatoeba-ja"):
+            for offset in (0, 99, 150, 1330, 4100):
+                options = dict(offset=offset, limit=5, sort="none")
+                assert new.search_with_meta(query, **options) == old.search_with_meta(query, **options)
+        assert new._hot is None
+        for sid in range(40):
+            item = new.get_sentence(sid)
+            item["translations"][0]["license"]["id"] = "edited"
+            item["translations"][0]["attribution"]["text"] = "edited"
+            assert new.get_sentence(sid) == old.get_sentence(sid)
+        assert len(new._translation_lru) == 32
+        assert new.search_with_meta('"library number"', lang="en") == old.search_with_meta(
+            '"library number"', lang="en"
+        )
     with CompactCorpusReader(v6) as old, CompactCorpusReader(lean) as disk:
         assert disk.conn.execute("PRAGMA mmap_size").fetchone() in (None, (0,))
         assert disk.conn.execute("PRAGMA cache_size").fetchone() == (-1024,)

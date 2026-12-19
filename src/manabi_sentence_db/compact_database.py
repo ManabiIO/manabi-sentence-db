@@ -53,6 +53,7 @@ from .compact_codec import (
     occurrence_pairs,
 )
 from .compact_terms import lookup_term
+from .grouped_index import GROUPED_VERSION, intersect, matching_ids, rare_block, require_codec
 from .phrase_codec import PHRASE_VERSION, PhraseDecoder, PhraseWorks, PostingDecoder, load_models
 from .resident_index import RESIDENT_VERSION, shared
 from .serialization import DataError, canonical_json, sha256_file
@@ -479,7 +480,7 @@ def _parse_posting_index(blob: bytes | sqlite3.Blob) -> tuple[bool, list[tuple[i
     (nchunks,) = struct.unpack("<H", blob[1:3])
     meta_start = 3
     data_off = meta_start + 8 * nchunks
-    header = blob[:data_off] if isinstance(blob, sqlite3.Blob) else blob
+    header = blob if isinstance(blob, bytes) else blob[:data_off]
     out = []
     cur = data_off
     for i in range(nchunks):
@@ -498,7 +499,8 @@ class _ChunkedPostingMembership:
         self._dctx = dctx
         self._is_chunked, self._chunks = _parse_posting_index(blob)
         self._first_sids = [c[0] for c in self._chunks]
-        self._cache: dict[int, set[int] | range] = {}
+        self._cache: dict[int, set[int] | range | memoryview] = {}
+        self._match = getattr(dctx, "match", None) if self._is_chunked else None
         self._last_sid_val: int | None = None
 
     def first_sid(self) -> int:
@@ -512,13 +514,18 @@ class _ChunkedPostingMembership:
                 last_idx = len(self._chunks) - 1
                 _, off, length, is_zst = self._chunks[last_idx]
                 raw = self._blob[off : off + length]
-                sids = _posting_ids(raw, is_zst, self._dctx, self._first_sids[last_idx])
-                if not last_idx:
-                    self._cache[0] = set(sids)
+                if self._match:
+                    sids = self._dctx.packed(raw, is_zst, self._first_sids[last_idx])
+                    if not last_idx:
+                        self._cache[0] = sids
+                else:
+                    sids = _posting_ids(raw, is_zst, self._dctx, self._first_sids[last_idx])
+                    if not last_idx:
+                        self._cache[0] = set(sids)
                 self._last_sid_val = sids[-1] if sids else -1
         return self._last_sid_val
 
-    def _chunk_set(self, idx: int) -> set[int] | range:
+    def _chunk_set(self, idx: int) -> set[int] | range | memoryview:
         s = self._cache.get(idx)
         if s is None:
             # Intersections walk ascending SIDs. Retaining every expanded
@@ -534,7 +541,8 @@ class _ChunkedPostingMembership:
                 return self._cache[idx]
             _, off, length, is_zst = self._chunks[idx]
             raw = self._blob[off : off + length]
-            s = set(_posting_ids(raw, is_zst, self._dctx, first))
+            s = (self._dctx.packed(raw, is_zst, first) if self._match
+                 else set(_posting_ids(raw, is_zst, self._dctx, first)))
             self._cache[idx] = s
         return s
 
@@ -556,6 +564,8 @@ class _ChunkedPostingMembership:
             group = self._chunk_set(idx)
             if isinstance(group, range):
                 yield from sids[start:end]
+            elif isinstance(group, memoryview):
+                yield from self._match(group.obj, sids, start, end)
             else:
                 yield from filter(group.__contains__, sids[start:end])
             start = end
@@ -568,7 +578,22 @@ class _ChunkedPostingMembership:
         idx = bisect_right(self._first_sids, sid) - 1
         if idx < 0:
             return False
-        return sid in self._chunk_set(idx)
+        group = self._chunk_set(idx)
+        if isinstance(group, memoryview):
+            pos = bisect_left(group, sid)
+            return pos < len(group) and group[pos] == sid
+        return sid in group
+
+    def within(self, low: int, high: int):
+        """Read the part of a finer v8 skip list covered by one coarse hit."""
+        idx = max(0, bisect_right(self._first_sids, low) - 1)
+        while idx < len(self._chunks) and self._first_sids[idx] <= high:
+            group = self._chunk_set(idx)
+            if isinstance(group, set):
+                yield from (sid for sid in sorted(group) if low <= sid <= high)
+            else:
+                yield from group[bisect_left(group, low) : bisect_right(group, high)]
+            idx += 1
 
 
 def _posting_ids(raw, compressed, decoder, first, stream=False, limit=POSTING_CHUNK_SIZE):
@@ -578,6 +603,8 @@ def _posting_ids(raw, compressed, decoder, first, stream=False, limit=POSTING_CH
         if raw[0] == 0xA5:
             return decoder.gaps(raw, first, limit, stream)
         raw = decoder.decompress(raw)
+    if not stream and raw and getattr(decoder, "decode_varints", None):
+        return decoder.decode_varints(raw, False)
     return _iter_varints(raw) if stream else _decode_varints(raw)
 
 
@@ -1629,7 +1656,15 @@ class CompactCorpusReader:
                 raise DataError(f"Compact database missing meta.summary_json: {self.path}")
             self.summary = json.loads(meta["summary_json"].decode("utf-8"))
             self._resident = self.summary.get("schema_version") == RESIDENT_VERSION
-            self._streams = self._resident or self.summary.get("schema_version") == STREAM_VERSION
+            self._grouped = self.summary.get("schema_version") == GROUPED_VERSION
+            self._sparse_terms = self._grouped and bool(self.conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='term_fences'"
+            ).fetchone())
+            self._streams = self._resident or self._grouped or self.summary.get("schema_version") == STREAM_VERSION
+            if self._grouped:
+                require_codec()
+                self._group_hits = OrderedDict()
+                self._translation_lru = OrderedDict()
             if self._streams:
                 self.conn.execute("PRAGMA cache_size = -1024")
             self._phrases = self._streams or self.summary.get("schema_version") == PHRASE_VERSION
@@ -1764,8 +1799,31 @@ class CompactCorpusReader:
         record = lines[offset] if self._phrases else json.loads(lines[offset])
         return _decode_work_row(record, self.source_id_by_num, self.license_by_num)
 
-    def _decode_translations(self, zblob: bytes) -> list[dict]:
-        rows = json.loads(self._dctx_tr.decompress(zblob).decode("utf-8"))
+    def _translations(self, sid: int, *, required: bool = False) -> list[dict]:
+        # Keep the compact scalar rows for small, recently visited pages.
+        # Always construct fresh response dictionaries so callers can edit
+        # attribution and license fields without affecting future reads.
+        cache = self._translation_lru if self._grouped else None
+        rows = cache.get(sid) if cache is not None else None
+        if rows is not None:
+            cache.move_to_end(sid)
+        else:
+            record = self.conn.execute(
+                "SELECT zblob FROM translations WHERE sid = ?", (sid,)
+            ).fetchone()
+            if record is None:
+                if required:
+                    raise DataError(f"Missing translation for sentence {sid}")
+                return []
+            raw = self._dctx_tr.decompress(record[0])
+            rows = json.loads(raw.decode("utf-8"))
+            if cache is not None and len(raw) <= 4096 and all(
+                isinstance(row, list) and not any(isinstance(x, (list, dict)) for x in row)
+                for row in rows
+            ):
+                cache[sid] = rows
+                if len(cache) > 32:
+                    cache.popitem(last=False)
         out = []
         for row in rows:
             if isinstance(row, dict):
@@ -1828,14 +1886,10 @@ class CompactCorpusReader:
             ).fetchone()
             if row is not None:
                 result["work"] = self._read_work(row[0], _work_block_cache)
-        tr_row = None
-        if not self._dense or flags & FLAG_HAS_EN:
-            tr_row = self.conn.execute(
-                "SELECT zblob FROM translations WHERE sid = ?", (sid,)
-            ).fetchone()
-            if self._dense and tr_row is None:
-                raise DataError(f"Missing translation for sentence {sid}")
-        result["translations"] = self._decode_translations(tr_row[0]) if tr_row is not None else []
+        result["translations"] = (
+            self._translations(sid, required=self._dense)
+            if not self._dense or flags & FLAG_HAS_EN else []
+        )
         if include_extra_works:
             pairs = []
             if self._dense:
@@ -1937,7 +1991,7 @@ class CompactCorpusReader:
                         self.conn.blobopen("hot_postings", "blob", payload, readonly=True)
                     )
                 return df, payload
-        blk = self.conn.execute(
+        blk = rare_block(self.conn, term) if self._sparse_terms else self.conn.execute(
             "SELECT zblob, first_term FROM term_blocks WHERE first_term <= ? "
             "ORDER BY first_term DESC LIMIT 1",
             (term,),
@@ -1948,8 +2002,14 @@ class CompactCorpusReader:
         if not self._streams:
             raw = self._dctx_terms.decompress(blk[0])
         if self._refined:
-            result = (self._dctx_terms.lookup(blk[1], blk[0], key) if self._streams
-                      else lookup_term(blk[1], raw, key))
+            if self._grouped and blk[0][0] > 128:
+                from .term_locations import lookup
+
+                result = lookup(self, blk[1], blk[0], term, key)
+            elif self._streams:
+                result = self._dctx_terms.lookup(blk[1], blk[0], key)
+            else:
+                result = lookup_term(blk[1], raw, key)
             # Only retain actual cold hits, at most 128 IDs each.
             if result is not None:
                 self._cold_lru[term] = result
@@ -2114,80 +2174,54 @@ class CompactCorpusReader:
                         "limit": limit,
                         "results": [],
                     }
-                _, _, rarest_blob = looked_up[0]
-                testers = [_ChunkedPostingMembership(row[2], self._dctx_postings) for row in looked_up[1:]]
-                min_sid = max((t.first_sid() for t in testers), default=0)
-                max_sid = min((t.last_sid() for t in testers), default=None)
-                if max_sid is not None and min_sid > max_sid:
-                    return {
-                        "query": query,
-                        "parsed": parsed,
-                        "total_estimate": 0,
-                        "offset": offset,
-                        "limit": limit,
-                        "results": [],
-                    }
-
+                prefix = POSTING_CHUNK_SIZE if need_text_check else pool_limit
+                if self._grouped:
+                    candidates = matching_ids(self, looked_up, prefix)
+                else:
+                    candidates = intersect(
+                        [row[2] for row in looked_up], self._dctx_postings,
+                        0, self.summary["counts"]["sentences"] - 1, prefix,
+                    )
                 checked = 0
-                stop_scan = False
-                rest = testers[1:]
-                for chunk in _iter_posting_chunks(
-                    rarest_blob, self._dctx_postings, min_sid=min_sid, max_sid=max_sid,
-                    stream=not testers,
-                    prefix_limit=pool_limit if not testers and not need_text_check else POSTING_CHUNK_SIZE,
-                ):
-                    # Filter whole ranges with the first secondary posting.
-                    # Remaining predicates still short-circuit per candidate.
-                    candidates = testers[0].matching(chunk) if testers else chunk
-                    for sid in candidates:
-                        if sid < min_sid:
+                for sid in candidates:
+                    checked += 1
+                    if need_text_check:
+                        bid, off = divmod(sid, TEXT_BLOCK_SIZE)
+                        s_num, _, _, text = self._read_text_block(bid, block_cache)[off]
+                        if (allow_nums is not None and s_num not in allow_nums) or s_num in deny_nums:
+                            if checked >= scan_cap:
+                                break
                             continue
-                        if max_sid is not None and sid > max_sid:
-                            stop_scan = True
-                            break
-                        if rest and not all(sid in tester for tester in rest):
+                        tlen = len(text)
+                        if (min_len is not None and tlen < min_len) or (max_len is not None and tlen > max_len):
+                            if checked >= scan_cap:
+                                break
                             continue
-                        checked += 1
-                        if need_text_check:
-                            bid, off = divmod(sid, TEXT_BLOCK_SIZE)
-                            s_num, _, _, text = self._read_text_block(bid, block_cache)[off]
-                            if (allow_nums is not None and s_num not in allow_nums) or s_num in deny_nums:
+                        if not all(pat.search(text) for pat in must_patterns):
+                            if checked >= scan_cap:
+                                break
+                            continue
+                        if exclude_pats and any(ep.search(text) for ep in exclude_pats):
+                            if checked >= scan_cap:
+                                break
+                            continue
+                        if need_en_verify:
+                            translations = self._translations(sid)
+                            if not translations:
                                 if checked >= scan_cap:
                                     break
                                 continue
-                            tlen = len(text)
-                            if (min_len is not None and tlen < min_len) or (max_len is not None and tlen > max_len):
+                            en_joined = "\n".join(
+                                tr["text"].lower()
+                                for tr in translations
+                                if tr.get("language") == "en"
+                            )
+                            if any(ep not in en_joined for ep in en_phrases) or any(ex in en_joined for ex in exclude_en):
                                 if checked >= scan_cap:
                                     break
                                 continue
-                            if not all(pat.search(text) for pat in must_patterns):
-                                if checked >= scan_cap:
-                                    break
-                                continue
-                            if exclude_pats and any(ep.search(text) for ep in exclude_pats):
-                                if checked >= scan_cap:
-                                    break
-                                continue
-                            if need_en_verify:
-                                tr_row = self.conn.execute("SELECT zblob FROM translations WHERE sid = ?", (sid,)).fetchone()
-                                if tr_row is None:
-                                    if checked >= scan_cap:
-                                        break
-                                    continue
-                                en_joined = "\n".join(
-                                    tr["text"].lower()
-                                    for tr in self._decode_translations(tr_row[0])
-                                    if tr.get("language") == "en"
-                                )
-                                if any(ep not in en_joined for ep in en_phrases) or any(ex in en_joined for ex in exclude_en):
-                                    if checked >= scan_cap:
-                                        break
-                                    continue
-                        matched_sids.append(sid)
-                        if len(matched_sids) >= pool_limit or checked >= scan_cap:
-                            stop_scan = True
-                            break
-                    if stop_scan:
+                    matched_sids.append(sid)
+                    if len(matched_sids) >= pool_limit or checked >= scan_cap:
                         break
                 if checked < scan_cap and len(matched_sids) < pool_limit:
                     total_estimate = len(matched_sids)
@@ -2354,7 +2388,7 @@ def verify_compact_database(
             ).fetchone()
             meta_schema = schema_row[0].decode("utf-8") if schema_row else None
             summary_schema = reader.summary.get("schema_version")
-            supported = (SCHEMA_VERSION, DENSE_VERSION, REFINED_VERSION, PHRASE_VERSION, STREAM_VERSION, RESIDENT_VERSION)
+            supported = (SCHEMA_VERSION, DENSE_VERSION, REFINED_VERSION, PHRASE_VERSION, STREAM_VERSION, RESIDENT_VERSION, GROUPED_VERSION)
             if meta_schema != summary_schema or meta_schema not in supported:
                 raise DataError(
                     f"Unsupported schema_version: meta={meta_schema!r}, summary={summary_schema!r} "
