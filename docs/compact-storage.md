@@ -1,7 +1,9 @@
 # Compact sentence storage
 
-The [latest v6 build](#v6-storage-and-qualification) uses **3.687 GB** for
-61.2 million sentences. Start there for timings and build instructions.
+Choose [v7 with a resident search index](#v7-resident-search-index)
+for a **2.767 GB** database when the server can budget RAM and startup time.
+Choose [v6](#v6-storage-and-qualification) at **3.687 GB** for immediate
+search. Both hold the full 61.2 million sentences.
 
 The v3 repacker takes one immutable `compact-serving-v2` SQLite file built with
 `zstd-postings`. It creates a new file alongside the original. Sentence IDs,
@@ -540,3 +542,148 @@ I+1 API and its vocabulary index.
 | scattered_reads | 3.570 → 3.510 | 4.188 → 4.029 | 0.313 → 0.284 | 0.345 → 0.318 |
 | primary_citation_hydration | 0.798 → 0.780 | 0.917 → 0.931 | 0.131 → 0.131 | 0.138 → 0.157 |
 | scattered_100_citations | 4.561 → 4.411 | 5.272 → 5.201 | 0.263 → 0.263 | 0.292 → 0.280 |
+
+## V7 resident search index
+
+The v7 file is **2,766,962,688 bytes** (45.21 bytes per sentence). For the
+same 61,196,048 sentences this saves **3,832,643,584 bytes (58.07%)**
+against v2 and **920,027,136 bytes (24.95%)** against v6. It is 532,840,448
+bytes below half the size of v2. SHA-256 is
+`1b02ab81339bd6d8e3ed5cfbcde1535b0bf11bcd84bce2176997813ffdb4319d`.
+
+**This is a disk/RAM tradeoff.** Use v7 for a long-lived, threaded service
+that can warm a new process before routing queries. Keep v6 for immediate
+search at process start or a smaller memory budget. Both versions have the
+same stored sentence, work, occurrence, translation and rare-term data.
+
+| Measurement on the full corpus | Result |
+| --- | ---: |
+| Initial citation-only open with native module and dictionaries | 40.6 ms |
+| Building and checking the search index on the first search-capable open | 30.25 s |
+| Subsequent open and close, median of 100 | 1.002 ms |
+| Peak process RSS during startup | 1.714 GB |
+| Process RSS immediately after warming | 1.232 GB |
+| Process RSS after 64 requests across 8 reader threads | 1.250 GB |
+| Compressed posting payloads shared by those threads | 921.2 MB |
+
+These measurements include the Python process. The search-capable open
+followed the citation-only open. Times depend on CPU and filesystem cache
+state. The serving process can also use file-backed SQLite pages and
+per-reader caches as queries arrive. A new process gets its own copy.
+During a rollout allow for overlapping generations. The last warmed
+generation stays cached for reuse after individual readers close.
+
+### What is rebuilt
+
+The public query path uses the same 4,096-ID skip directories and posting
+decoders as v6. The persisted hot-term table retains all terms and document
+frequencies, with empty payloads for the 238,119 frequent text terms.
+The 1,681 reserved source and translation terms keep their original lists.
+Use the reader for searches. Direct SQL against an empty payload cannot
+retrieve the derived IDs.
+
+At startup parallel scanners decode the text and identify whole script
+runs from the persisted vocabulary. One ordered pass removes duplicate
+matches per SID. Independent batches encode the lists into memory. Temporary
+varints use bounded anonymous mappings where supported. Each batch releases
+its mapping once compressed. No on-disk search cache is created. A digest
+over the regenerated terms, counts and posting bytes must match the one
+recorded at conversion. A nonstandard tokenizer whose postings cannot be
+reproduced causes conversion to fail before publication.
+
+### Build and serve
+
+Use a fresh directory for the C++17 module. For this conversion the
+v6 SQLite file is sufficient. The original training data and offline
+SentencePiece and NumPy packages are unnecessary.
+
+```sh
+mkdir -p build
+native="$PWD/build/compact-v7"
+uv run --locked python -m manabi_sentence_db.build_phrase_codec "$native"
+export PYTHONPATH="$native${PYTHONPATH:+:$PYTHONPATH}"
+stem=data/research/serving-compact-20261216/manabi-contemporary-learner-k80-en
+uv run --locked python -m manabi_sentence_db.repack_compact "$stem.v6.sqlite3" "$stem.v7.sqlite3" --resident --workers 6
+uv run --locked python benchmarks/verify_compact_storage.py "$stem.compact.sqlite3" "$stem.v7.sqlite3" --workers 6
+uv run --locked python benchmarks/compact_storage.py --baseline "$stem.compact.sqlite3" --candidate "$stem.v7.sqlite3" --rounds 100
+```
+
+The repacker checks every generated posting against v6, then reopens the
+staged file to check integrity, the regenerated digest and sampled reads.
+Search-enabled readers warm automatically, using up to six scanner threads.
+Set `--mmap-mb 2048` for the existing HTTP server to request the measured
+SQLite mapping size. Allow startup probes to wait for index construction.
+Warm a separate process before shifting traffic. A synchronous in-process
+reload can block requests during construction.
+
+For a service that already has SIDs and only needs citations, keep
+`preload_index=False`. The first search on that reader would trigger
+the full warmup if no other reader has done it.
+
+```python
+from pathlib import Path
+from manabi_sentence_db.compact_database import CompactCorpusReader
+
+with CompactCorpusReader(Path("corpus.v7.sqlite3"), preload_index=False) as reader:
+    citation = reader.get_sentence(42, include_context=False, include_extra_works=False)
+```
+
+### V7 qualification
+
+The full file passed SQLite integrity. All text, work, occurrence,
+translation, rare-term, source and license rows were compared byte for
+byte against the audited v6 database. All 239,800 logical frequent postings
+matched, including the 549 lists that used different physical encodings.
+Another 3,000 random sentence reads and 500 searches with varied limits,
+sorting and offsets matched v6. Concurrent readers shared the same index
+and returned identical results.
+
+The tables use the same 100-round protocol as the earlier versions.
+The archived baseline readers are `6dee9de` for v2 and `2a42d60` for v6.
+Fresh means empty per-reader caches with the process index already warm.
+Repeated means a second call on that reader. Both exclude reader creation.
+The citation rows cover SQLite fetches only. They exclude Django I+1
+vocabulary selection, cursor handling and the network.
+
+| Workload | Fresh p50, v2 → v7 (ms) | Fresh p95 | Repeat p50 | Repeat p95 |
+| --- | ---: | ---: | ---: | ---: |
+| japanese | 2.462 → 1.459 | 2.708 → 1.649 | 0.719 → 0.244 | 0.810 → 0.275 |
+| common_term | 3.950 → 1.303 | 4.312 → 1.532 | 2.266 → 0.236 | 2.681 → 0.281 |
+| source | 10.439 → 2.016 | 11.284 → 2.260 | 7.957 → 0.882 | 8.393 → 1.017 |
+| rare | 2.570 → 1.612 | 2.757 → 1.835 | 0.502 → 0.244 | 0.590 → 0.292 |
+| cold_term | 2.903 → 1.898 | 3.191 → 2.214 | 0.324 → 0.167 | 0.367 → 0.192 |
+| common_translation | 13.153 → 2.527 | 13.619 → 2.893 | 11.783 → 1.493 | 12.443 → 1.620 |
+| japanese_inflection | 3.483 → 1.995 | 3.817 → 2.277 | 0.828 → 0.346 | 0.955 → 0.399 |
+| english_phrase | 5.832 → 1.208 | 6.536 → 1.353 | 4.795 → 0.458 | 5.157 → 0.529 |
+| filtered | 18.619 → 7.539 | 21.048 → 8.244 | 14.574 → 5.514 | 15.297 → 6.024 |
+| paging | 10.807 → 5.706 | 11.729 → 6.242 | 2.983 → 1.488 | 3.189 → 1.706 |
+| multiple_terms | 5.745 → 2.547 | 6.196 → 2.822 | 3.761 → 1.190 | 4.016 → 1.323 |
+| exclusion | 2.179 → 1.297 | 2.439 → 1.491 | 0.786 → 0.309 | 0.893 → 0.356 |
+| mixed_language | 4.560 → 0.966 | 4.973 → 1.134 | 3.994 → 0.605 | 4.297 → 0.697 |
+| scattered_reads | 6.861 → 3.834 | 7.402 → 4.502 | 1.425 → 0.290 | 1.613 → 0.313 |
+| primary_citation_hydration | 1.187 → 0.860 | 1.317 → 1.002 | 0.201 → 0.135 | 0.225 → 0.152 |
+| scattered_100_citations | 8.503 → 4.852 | 9.208 → 5.383 | 1.159 → 0.272 | 1.298 → 0.296 |
+
+| Workload | Fresh p50, v6 → v7 (ms) | Fresh p95 | Repeat p50 | Repeat p95 |
+| --- | ---: | ---: | ---: | ---: |
+| japanese | 1.364 → 1.315 | 1.530 → 1.533 | 0.245 → 0.237 | 0.269 → 0.257 |
+| common_term | 1.230 → 1.202 | 1.437 → 1.355 | 0.239 → 0.229 | 0.264 → 0.249 |
+| source | 1.970 → 1.866 | 2.158 → 2.168 | 0.914 → 0.855 | 0.992 → 0.920 |
+| rare | 1.466 → 1.454 | 1.662 → 1.612 | 0.236 → 0.230 | 0.287 → 0.262 |
+| cold_term | 1.744 → 1.748 | 1.978 → 2.045 | 0.160 → 0.160 | 0.180 → 0.180 |
+| common_translation | 2.521 → 2.368 | 2.895 → 2.575 | 1.481 → 1.460 | 1.604 → 1.557 |
+| japanese_inflection | 1.841 → 1.813 | 2.125 → 2.080 | 0.345 → 0.331 | 0.398 → 0.359 |
+| english_phrase | 1.145 → 1.100 | 1.328 → 1.286 | 0.450 → 0.444 | 0.497 → 0.494 |
+| filtered | 7.343 → 7.318 | 8.196 → 8.062 | 5.450 → 5.454 | 5.691 → 5.833 |
+| paging | 5.497 → 5.448 | 6.008 → 6.031 | 1.475 → 1.451 | 1.597 → 1.562 |
+| multiple_terms | 2.503 → 2.356 | 2.841 → 2.583 | 1.190 → 1.162 | 1.263 → 1.277 |
+| exclusion | 1.214 → 1.178 | 1.403 → 1.331 | 0.308 → 0.297 | 0.338 → 0.317 |
+| mixed_language | 1.020 → 0.899 | 1.177 → 1.016 | 0.625 → 0.596 | 0.664 → 0.624 |
+| scattered_reads | 3.468 → 3.513 | 3.931 → 4.049 | 0.284 → 0.285 | 0.301 → 0.308 |
+| primary_citation_hydration | 0.767 → 0.772 | 0.874 → 0.865 | 0.131 → 0.131 | 0.138 → 0.140 |
+| scattered_100_citations | 4.384 → 4.385 | 4.870 → 4.897 | 0.264 → 0.263 | 0.278 → 0.285 |
+
+All medians and p95s improved against v2. Compared with v6 the fresh median
+fell for 12 of the 16 operations. The other four increased by at most 0.045
+ms. Repeated filtered search p95 rose from 5.691 to 5.833 ms. This sample is
+specific to this machine, corpus generation and query mix.

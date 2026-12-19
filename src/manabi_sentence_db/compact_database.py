@@ -54,6 +54,7 @@ from .compact_codec import (
 )
 from .compact_terms import lookup_term
 from .phrase_codec import PHRASE_VERSION, PhraseDecoder, PhraseWorks, PostingDecoder, load_models
+from .resident_index import RESIDENT_VERSION, shared
 from .serialization import DataError, canonical_json, sha256_file
 from .stream_codec import STREAM_VERSION, RareDecoder, StreamDecoder
 
@@ -1588,6 +1589,7 @@ class CompactCorpusReader:
         path: Path,
         *,
         mmap_bytes: int | None = None,
+        preload_index: bool = True,
         text_cache_blocks: int = 512,
         work_cache_blocks: int = 256,
     ) -> None:
@@ -1603,8 +1605,6 @@ class CompactCorpusReader:
         self.conn = sqlite3.connect(uri, uri=True)
         try:
             self.conn.execute("PRAGMA query_only = ON")
-            if mmap_bytes is not None and mmap_bytes > 0:
-                self.conn.execute(f"PRAGMA mmap_size = {int(mmap_bytes)}")
             # Scan the short list of keys. Searching this WITHOUT ROWID tree
             # by key can pull large dictionary overflow pages into each open.
             meta = dict(self.conn.execute(
@@ -1614,19 +1614,25 @@ class CompactCorpusReader:
             if "summary_json" not in meta:
                 raise DataError(f"Compact database missing meta.summary_json: {self.path}")
             self.summary = json.loads(meta["summary_json"].decode("utf-8"))
-            self._streams = self.summary.get("schema_version") == STREAM_VERSION
+            self._resident = self.summary.get("schema_version") == RESIDENT_VERSION
+            self._streams = self._resident or self.summary.get("schema_version") == STREAM_VERSION
             self._phrases = self._streams or self.summary.get("schema_version") == PHRASE_VERSION
-            if self._phrases and mmap_bytes is None:
-                # Map the text region of immutable generations when supported.
-                # An explicit zero keeps ordinary SQLite page reads.
-                self.conn.execute("PRAGMA mmap_size = 2147418112")
             self._refined = self._phrases or self.summary.get("schema_version") == REFINED_VERSION
             self._work_block_size = REFINED_WORK_SIZE if self._refined else WORK_BLOCK_SIZE
             self._dense = self._refined or self.summary.get("schema_version") == DENSE_VERSION
             self._flag_has_en_exact = meta.get("flag_has_en_exact") == b"1"
-            dictionaries = _dictionaries(
-                self.conn, file_key if _file_key(resolved) == file_key else None, self._phrases
-            )
+            self._generation_key = file_key if _file_key(resolved) == file_key else None
+            dictionaries = _dictionaries(self.conn, self._generation_key, self._phrases)
+            self._models = dictionaries
+            self._hot = None
+            if self._resident and preload_index:
+                self._load_index()
+            # Enable mapping after the sequential v7 scan to keep its peak
+            # working set independent of the size of the text table.
+            if self._phrases and mmap_bytes is None:
+                mmap_bytes = 2147418112
+            if mmap_bytes is not None and mmap_bytes > 0:
+                self.conn.execute(f"PRAGMA mmap_size = {int(mmap_bytes)}")
             if self._refined:
                 self._dctx_text = (
                     StreamDecoder(dictionaries) if self._streams else
@@ -1877,6 +1883,11 @@ class CompactCorpusReader:
                 item["match_spans"] = _find_match_spans(item["text"], span_patterns)
         return results
 
+    def _load_index(self):
+        self._hot = shared(
+            self.conn, self._generation_key, self._models, self.summary["counts"]["sentences"]
+        )
+
     def _lookup_posting(
         self, term: str, handles: ExitStack
     ) -> tuple[int, bytes | sqlite3.Blob] | None:
@@ -1884,22 +1895,29 @@ class CompactCorpusReader:
         if cached is not None:
             self._cold_lru.move_to_end(term)
             return cached
-        # A frequent term can have megabytes of postings. A v3 rowid lets
-        # SQLite fetch just the skip directory and the chunks we visit.
-        sql = (
-            "SELECT df, CASE WHEN length(blob) > 32768 THEN rowid ELSE blob END "
-            "FROM hot_postings WHERE term = ?"
-            if self._dense
-            else "SELECT df, blob FROM hot_postings WHERE term = ?"
-        )
-        row = self.conn.execute(sql, (term,)).fetchone()
-        if row is not None:
-            df, payload = row
-            if isinstance(payload, int):
-                payload = handles.enter_context(
-                    self.conn.blobopen("hot_postings", "blob", payload, readonly=True)
-                )
-            return df, payload
+        if self._resident:
+            if self._hot is None:
+                self._load_index()
+            hit = self._hot.get(term)
+            if hit is not None:
+                return hit
+        else:
+            # A frequent term can have megabytes of postings. A v3 rowid lets
+            # SQLite fetch just the skip directory and the chunks we visit.
+            sql = (
+                "SELECT df, CASE WHEN length(blob) > 32768 THEN rowid ELSE blob END "
+                "FROM hot_postings WHERE term = ?"
+                if self._dense
+                else "SELECT df, blob FROM hot_postings WHERE term = ?"
+            )
+            row = self.conn.execute(sql, (term,)).fetchone()
+            if row is not None:
+                df, payload = row
+                if isinstance(payload, int):
+                    payload = handles.enter_context(
+                        self.conn.blobopen("hot_postings", "blob", payload, readonly=True)
+                    )
+                return df, payload
         blk = self.conn.execute(
             "SELECT zblob, first_term FROM term_blocks WHERE first_term <= ? "
             "ORDER BY first_term DESC LIMIT 1",
@@ -2317,7 +2335,7 @@ def verify_compact_database(
             ).fetchone()
             meta_schema = schema_row[0].decode("utf-8") if schema_row else None
             summary_schema = reader.summary.get("schema_version")
-            supported = (SCHEMA_VERSION, DENSE_VERSION, REFINED_VERSION, PHRASE_VERSION, STREAM_VERSION)
+            supported = (SCHEMA_VERSION, DENSE_VERSION, REFINED_VERSION, PHRASE_VERSION, STREAM_VERSION, RESIDENT_VERSION)
             if meta_schema != summary_schema or meta_schema not in supported:
                 raise DataError(
                     f"Unsupported schema_version: meta={meta_schema!r}, summary={summary_schema!r} "

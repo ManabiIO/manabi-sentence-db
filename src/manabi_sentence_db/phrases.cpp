@@ -8,6 +8,12 @@
 #include <cstring>
 #include <memory>
 #include <stdexcept>
+#include <string>
+#include <string_view>
+#if defined(__unix__) || defined(__APPLE__)
+#include <sys/mman.h>
+#endif
+#include <unordered_map>
 #include <vector>
 
 namespace {
@@ -203,7 +209,8 @@ struct Book {
         directory.insert(directory.end(), data.begin(), data.end());
         return directory;
     }
-    PyObject *decode(const Byte *p, size_t n, int group) const {
+    template <class Allocate>
+    void inflate_to(const Byte *p, size_t n, int group, Allocate allocate) const {
         U bytes;
         if (group == -1) {
             check(n >= 4);
@@ -240,47 +247,58 @@ struct Book {
                     have += 8;
                 }
         };
-        PyObject *result = PyBytes_FromStringAndSize(nullptr, bytes);
-        if (!result)
-            return nullptr;
-        auto dst = reinterpret_cast<Byte *>(PyBytes_AS_STRING(result));
-        try {
-            while (bytes) {
+        auto dst = allocate(bytes);
+        if (!dst)
+            return;
+        while (bytes) {
+            refill();
+            check(have > 0);
+            U key = (acc << (64 - have)) >> (64 - maxbits);
+            Entry e = table[key >> (maxbits - prefix)];
+            if (!e.bits)
+                e = table[e.offset + ((key & ((1u << (maxbits - prefix)) - 1)) >> (e.size - 1))];
+            check(have >= e.bits && e.bits);
+            have -= e.bits;
+            if (!e.size) {
                 refill();
-                check(have > 0);
-                U key = (acc << (64 - have)) >> (64 - maxbits);
-                Entry e = table[key >> (maxbits - prefix)];
-                if (!e.bits)
-                    e = table[e.offset +
-                              ((key & ((1u << (maxbits - prefix)) - 1)) >> (e.size - 1))];
-                check(have >= e.bits && e.bits);
-                have -= e.bits;
-                if (!e.size) {
-                    refill();
-                    check(have >= 16);
-                    have -= 16;
-                    U v = acc >> have;
-                    *dst++ = v;
-                    *dst++ = v >> 8;
-                    bytes -= 2;
-                } else {
-                    check(e.size <= bytes);
-                    if (e.size <= 6) {
-                        // One wide store on the common path. Subsequent
-                        // symbols overwrite the unused trailing bytes.
-                        if (bytes >= 8)
-                            std::memcpy(dst, &e, 8);
-                        else
-                            std::memcpy(dst, &e, e.size);
-                    } else
-                        std::memcpy(dst, strings.data() + e.offset, e.size);
-                    dst += e.size;
-                    bytes -= e.size;
-                }
+                check(have >= 16);
+                have -= 16;
+                U v = acc >> have;
+                *dst++ = v;
+                *dst++ = v >> 8;
+                bytes -= 2;
+            } else {
+                check(e.size <= bytes);
+                if (e.size <= 6) {
+                    // One wide store on the common path. Subsequent
+                    // symbols overwrite the unused trailing bytes.
+                    if (bytes >= 8)
+                        std::memcpy(dst, &e, 8);
+                    else
+                        std::memcpy(dst, &e, e.size);
+                } else
+                    std::memcpy(dst, strings.data() + e.offset, e.size);
+                dst += e.size;
+                bytes -= e.size;
             }
-            check(p == end && have < 8 && (acc & ((1u << have) - 1)) == 0);
+        }
+        check(p == end && have < 8 && (acc & ((1u << have) - 1)) == 0);
+    }
+    void inflate(const Byte *p, size_t n, int group, std::vector<Byte> &raw) const {
+        inflate_to(p, n, group, [&raw](U bytes) {
+            raw.resize(bytes);
+            return raw.data();
+        });
+    }
+    PyObject *decode(const Byte *p, size_t n, int group) const {
+        PyObject *result = nullptr;
+        try {
+            inflate_to(p, n, group, [&result](U bytes) {
+                result = PyBytes_FromStringAndSize(nullptr, bytes);
+                return result ? reinterpret_cast<Byte *>(PyBytes_AS_STRING(result)) : nullptr;
+            });
         } catch (...) {
-            Py_DECREF(result);
+            Py_XDECREF(result);
             throw;
         }
         return result;
@@ -380,6 +398,57 @@ void put16(std::vector<Byte> &out, U n) {
     out.push_back(n);
     out.push_back(n >> 8);
 }
+std::vector<Byte> pack_gaps(const Gaps *g, const Byte *p, Py_ssize_t n) {
+    U gaps[4096], count = 0, shift = 0, value = 0;
+    uint64_t sum = 0;
+    for (Py_ssize_t i = 0; i < n; ++i) {
+        check(shift < 28 || (shift == 28 && p[i] < 16));
+        value |= U(p[i] & 127) << shift;
+        shift += 7;
+        if (p[i] < 128) {
+            check(count < 4096 && (!count || value));
+            gaps[count++] = value;
+            sum += value;
+            shift = value = 0;
+        }
+    }
+    check(!shift && count >= 2 && sum <= UINT32_MAX);
+    U initial = U((sum - gaps[0]) / (count - 1));
+    uint64_t avg = uint64_t(initial) * 16;
+    Byte contexts[4096];
+    for (U i = 1; i < count; ++i) {
+        contexts[i] = context(avg);
+        avg += gaps[i] - (avg >> 4);
+    }
+    std::vector<Byte> out;
+    put16(out, count);
+    put16(out, initial);
+    put16(out, initial >> 16);
+    put16(out, 0);
+    put16(out, 0);
+    U state = 65536;
+    auto emit = [&](U start, U freq, U bits) {
+        if (!bits)
+            return;
+        if ((state >> (32 - bits)) >= freq) {
+            put16(out, state);
+            state >>= 16;
+        }
+        state = ((state / freq) << bits) + state % freq + start;
+    };
+    for (U i = count; i-- > 1;) {
+        U gap = gaps[i], k = 31 - __builtin_clz(gap);
+        U lower = gap ^ (1u << k);
+        if (k > 16)
+            emit(lower >> 16, 1, k - 16);
+        emit(lower & 65535, 1, std::min(16u, k));
+        auto range = g->ranges[contexts[i]][k];
+        emit(range.start, range.freq, 12);
+    }
+    for (U i = 0; i < 4; ++i)
+        out[6 + i] = state >> (8 * i);
+    return out;
+}
 PyObject *encode_gaps(PyObject *, PyObject *args) {
     PyObject *model;
     const Byte *p;
@@ -390,54 +459,7 @@ PyObject *encode_gaps(PyObject *, PyObject *args) {
     if (!g)
         return nullptr;
     try {
-        U gaps[4096], count = 0, shift = 0, value = 0;
-        uint64_t sum = 0;
-        for (Py_ssize_t i = 0; i < n; ++i) {
-            check(shift < 28 || (shift == 28 && p[i] < 16));
-            value |= U(p[i] & 127) << shift;
-            shift += 7;
-            if (p[i] < 128) {
-                check(count < 4096 && (!count || value));
-                gaps[count++] = value;
-                sum += value;
-                shift = value = 0;
-            }
-        }
-        check(!shift && count >= 2 && sum <= UINT32_MAX);
-        U initial = U((sum - gaps[0]) / (count - 1));
-        uint64_t avg = uint64_t(initial) * 16;
-        Byte contexts[4096];
-        for (U i = 1; i < count; ++i) {
-            contexts[i] = context(avg);
-            avg += gaps[i] - (avg >> 4);
-        }
-        std::vector<Byte> out;
-        put16(out, count);
-        put16(out, initial);
-        put16(out, initial >> 16);
-        put16(out, 0);
-        put16(out, 0);
-        U state = 65536;
-        auto emit = [&](U start, U freq, U bits) {
-            if (!bits)
-                return;
-            if ((state >> (32 - bits)) >= freq) {
-                put16(out, state);
-                state >>= 16;
-            }
-            state = ((state / freq) << bits) + state % freq + start;
-        };
-        for (U i = count; i-- > 1;) {
-            U gap = gaps[i], k = 31 - __builtin_clz(gap);
-            U lower = gap ^ (1u << k);
-            if (k > 16)
-                emit(lower >> 16, 1, k - 16);
-            emit(lower & 65535, 1, std::min(16u, k));
-            auto range = g->ranges[contexts[i]][k];
-            emit(range.start, range.freq, 12);
-        }
-        for (U i = 0; i < 4; ++i)
-            out[6 + i] = state >> (8 * i);
+        auto out = pack_gaps(g, p, n);
         return PyBytes_FromStringAndSize((char *)out.data(), out.size());
     } catch (const std::exception &ex) {
         return PyErr_Format(PyExc_ValueError, "%s", ex.what());
@@ -524,8 +546,13 @@ PyObject *work_line(PyObject *, PyObject *args) {
     return PyErr_Format(PyExc_ValueError, "Missing compact work row");
 }
 #include "compact_streams.hpp"
+#include "resident_index.hpp"
 
-PyMethodDef methods[] = {{"pack_header", stream<pack_header>, METH_VARARGS, nullptr},
+PyMethodDef methods[] = {{"index_create", resident::create, METH_VARARGS, nullptr},
+                         {"index_scan", resident::scan, METH_VARARGS, nullptr},
+                         {"index_append", resident::append, METH_VARARGS, nullptr},
+                         {"index_finish", resident::finish, METH_VARARGS, nullptr},
+                         {"pack_header", stream<pack_header>, METH_VARARGS, nullptr},
                          {"unpack_header", stream<unpack_header>, METH_VARARGS, nullptr},
                          {"pack_lists", stream<pack_lists>, METH_VARARGS, nullptr},
                          {"unpack_lists", stream<unpack_lists>, METH_VARARGS, nullptr},

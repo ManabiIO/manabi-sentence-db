@@ -1,4 +1,4 @@
-"""Check every served record in a compact v3 through v6 repack against its v2 input."""
+"""Check every served record in a compact v3 through v7 repack against its v2 input."""
 
 from __future__ import annotations
 
@@ -25,6 +25,7 @@ from manabi_sentence_db.compact_database import (
 )
 from manabi_sentence_db.compact_terms import unpack_terms
 from manabi_sentence_db.phrase_codec import PHRASE_VERSION
+from manabi_sentence_db.resident_index import RESIDENT_VERSION
 from manabi_sentence_db.serialization import DataError
 from manabi_sentence_db.stream_codec import STREAM_VERSION
 from manabi_sentence_db.work_templates import restore
@@ -33,7 +34,7 @@ from manabi_sentence_db.work_templates import restore
 def _check_span(args):
     before, after, lo, hi = args
     first, end = lo * TEXT_BLOCK_SIZE, hi * TEXT_BLOCK_SIZE
-    with CompactCorpusReader(before) as a, CompactCorpusReader(after) as b:
+    with CompactCorpusReader(before) as a, CompactCorpusReader(after, preload_index=False) as b:
         sql = a.conn.execute
         starts = iter(
             sql(
@@ -146,7 +147,13 @@ def _compare_tables(a, b):
                     right = right[0], unpack_terms(*right)
             if table == "hot_postings" and b._phrases and left[:2] == right[:2]:
                 original = _iter_posting_chunks(left[2], a._dctx_postings)
-                converted = _iter_posting_chunks(right[2], b._dctx_postings)
+                if b._resident:
+                    count, payload = b._hot[right[0]]
+                    if count != right[1]:
+                        raise DataError(f"Rebuilt term frequency differs at {left[0]!r}")
+                else:
+                    payload = right[2]
+                converted = _iter_posting_chunks(payload, b._dctx_postings)
                 for old, new in zip(original, converted, strict=True):
                     if old != new:
                         raise DataError(f"Posting mismatch at {left[0]!r}")
@@ -166,7 +173,7 @@ def verify(before, after, workers):
             expected["work_block_size"] = REFINED_WORK_SIZE
         if (
             a.summary["schema_version"] != SCHEMA_VERSION
-            or version not in (DENSE_VERSION, REFINED_VERSION, PHRASE_VERSION, STREAM_VERSION)
+            or version not in (DENSE_VERSION, REFINED_VERSION, PHRASE_VERSION, STREAM_VERSION, RESIDENT_VERSION)
             or b.summary != expected
         ):
             raise DataError("Unexpected versions or corpus metadata")

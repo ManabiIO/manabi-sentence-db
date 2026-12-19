@@ -1,4 +1,4 @@
-"""Repack an immutable zstd-postings bundle by one generation (v2 through v6)."""
+"""Repack an immutable zstd-postings bundle by one generation (v2 through v7)."""
 
 from __future__ import annotations
 
@@ -35,6 +35,7 @@ from .compact_database import (
     verify_compact_database,
 )
 from .phrase_codec import PHRASE_VERSION
+from .resident_index import RESIDENT_VERSION, write_resident
 from .serialization import DataError, canonical_json
 from .stream_codec import STREAM_VERSION
 
@@ -197,12 +198,13 @@ def _copy_payloads(db, reader, workers):
 
 
 def _prepare_output(db, reader, version):
-    refined = version in (REFINED_VERSION, PHRASE_VERSION, STREAM_VERSION)
+    refined = version in (REFINED_VERSION, PHRASE_VERSION, STREAM_VERSION, RESIDENT_VERSION)
     user_version = {
         DENSE_VERSION: 103,
         REFINED_VERSION: 104,
         PHRASE_VERSION: 105,
         STREAM_VERSION: 106,
+        RESIDENT_VERSION: 107,
     }[version]
     db.executescript(f"""
         PRAGMA page_size=32768;
@@ -281,8 +283,9 @@ def repack(
     refine: bool = False,
     phrases: bool = False,
     streams: bool = False,
+    resident: bool = False,
 ) -> dict:
-    if sum((refine, phrases, streams)) > 1:
+    if sum((refine, phrases, streams, resident)) > 1:
         raise DataError("Choose one conversion per invocation")
     if workers < 1 or not 1 <= level <= 19:
         raise DataError("Expected positive worker count and compression level 1–19")
@@ -294,10 +297,15 @@ def repack(
     with tempfile.TemporaryDirectory(dir=output.parent, prefix=".repack-") as directory:
         stage = Path(directory) / "candidate.sqlite3"
         with (
-            CompactCorpusReader(source) as reader,
+            CompactCorpusReader(source, mmap_bytes=0 if resident else None) as reader,
             closing(sqlite3.connect(stage.as_uri(), uri=True)) as db,
         ):
-            if streams:
+            if resident:
+                if reader.summary.get("schema_version") != STREAM_VERSION:
+                    raise DataError("Resident conversion requires compact-serving-v6")
+                _prepare_output(db, reader, RESIDENT_VERSION)
+                write_resident(db, reader, workers)
+            elif streams:
                 if reader.summary.get("schema_version") != PHRASE_VERSION:
                     raise DataError("Stream conversion requires compact-serving-v5")
                 from .stream_codec import write_streams
@@ -342,6 +350,9 @@ def main():
     )
     parser.add_argument(
         "--streams", action="store_true", help="Convert v5 to v6 using the native codec"
+    )
+    parser.add_argument(
+        "--resident", action="store_true", help="Convert v6 to v7 with in-memory frequent postings"
     )
     args = parser.parse_args()
     print(json.dumps(repack(**vars(args)), indent=2))

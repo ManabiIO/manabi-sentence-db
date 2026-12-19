@@ -1298,3 +1298,88 @@ def test_page_packing_preserves_every_record():
     rng = random.Random(88)
     rows = [(f"語{i}", i + 129, bytes(rng.randint(10, 65000))) for i in range(450)]
     assert sorted(_packed_rows(rows)) == sorted(rows)
+
+
+def test_resident_script_runs_chunk_boundaries_and_integrity(tmp_path, phrase_codec):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from manabi_sentence_db.compact_database import _iter_posting_chunks
+    from manabi_sentence_db.repack_compact import repack
+
+    work = {
+        "id": "w",
+        "source_id": "tatoeba-ja",
+        "native_id": "1",
+        "language": "ja",
+        "title": "Example",
+        "url": "https://example.org",
+        "license": {"id": "CC-BY-4.0", "url": "https://creativecommons.org/licenses/by/4.0/"},
+        "attribution": {"text": "Example", "url": "https://example.org"},
+    }
+    sentences, occurrences = [], []
+    for i in range(4171):
+        text = f"図書館。図書館から東京へ。ABC42、カレー、🍵。{i}。"
+        if i % 3 == 1:
+            text += "写真。"
+        if i % 17 == 1:
+            text += "東京駅。"
+        sentences.append(
+            {
+                "id": f"s{i}",
+                "language": "ja",
+                "text": text,
+                "text_sha256": hashlib.sha256(text.encode()).hexdigest(),
+            }
+        )
+        occurrences.append({"id": f"o{i}", "sentence_id": f"s{i}", "work_id": "w", "ordinal": i})
+    archive = _make_normalized_zip(tmp_path / "index.zip", [work], sentences, occurrences, [])
+    v2, v3, v4, v5, v6, v7 = [tmp_path / str(i) for i in range(2, 8)]
+    build_compact_database([archive], v2, fts_mode="zstd-postings")
+    for previous, current, options in (
+        (v2, v3, {}),
+        (v3, v4, {"refine": True}),
+        (v4, v5, {"phrases": True}),
+        (v5, v6, {"streams": True}),
+        (v6, v7, {"resident": True}),
+    ):
+        repack(previous, current, workers=2, **options)
+    with CompactCorpusReader(v6) as old, CompactCorpusReader(v7, preload_index=False) as new:
+        assert new.conn.execute("PRAGMA user_version").fetchone()[0] == 107
+        assert new.get_sentence(4100) == old.get_sentence(4100)
+        assert new._hot is None
+        assert new.conn.execute("SELECT blob FROM hot_postings WHERE term='図書館'").fetchone() == (
+            b"",
+        )
+        for term in (
+            "図書館",
+            "東京",
+            "東京駅",
+            "から",
+            "カレー",
+            "ABC42",
+            "写真",
+            "東京 写真",
+            "写真 source:tatoeba-ja",
+            "図書館 -写真",
+        ):
+            assert old.search_with_meta(term) == new.search_with_meta(term)
+        assert new.search("図書館", offset=4100) == old.search("図書館", offset=4100)
+        for term, df, blob in old.conn.execute("SELECT * FROM hot_postings"):
+            n, data = new._hot[term]
+            assert n == df
+            assert list(_iter_posting_chunks(blob, old._dctx_postings)) == list(
+                _iter_posting_chunks(data, new._dctx_postings)
+            )
+
+        def query(_):
+            with CompactCorpusReader(v7) as reader:
+                assert reader._hot is new._hot
+                return reader.search("図書館", limit=1)
+
+        with ThreadPoolExecutor(4) as pool:
+            assert list(pool.map(query, range(12))) == [old.search("図書館", limit=1)] * 12
+    with sqlite3.connect(v7) as db:
+        db.execute("UPDATE meta SET v=X'01' WHERE k='resident_sha256'")
+    db.close()
+    with pytest.raises(DataError, match="do not match"):
+        CompactCorpusReader(v7)
