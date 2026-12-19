@@ -10,7 +10,7 @@ import zstandard
 
 from .compact_codec import DenseBlock
 from .compact_terms import _HEADER, _suffix, lookup_term
-from .phrase_codec import PhraseDecoder
+from .phrase_codec import PhraseDecoder, store_group
 from .serialization import DataError
 
 STREAM_VERSION = "compact-serving-v6"
@@ -249,10 +249,7 @@ class StreamRows:
                 index += 32
             group = index // 8
             decode, model = self.book
-            lines = decode(model, self.data, group).decode("utf-16le").split("\n")
-            if len(lines) != 8:
-                raise DataError("Invalid stream group")
-            self.rows[8 * group : 8 * group + 8] = lines
+            store_group(self.rows, group, decode(model, self.data, group))
             value = self.rows[index]
         return value
 

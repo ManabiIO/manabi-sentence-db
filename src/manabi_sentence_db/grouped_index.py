@@ -4,6 +4,8 @@ import struct
 from array import array
 
 from . import term_locations
+from .pack_phrases import split_block
+from .phrase_codec import store_group
 from .serialization import DataError
 
 GROUPED_VERSION = "compact-serving-v8"
@@ -129,8 +131,12 @@ class _Slice:
 
 
 def split(blob):
+    if not blob or blob[0] > 2:
+        raise DataError("Invalid posting type")
     if blob[0] != 2:
         return blob, None, 0, 0
+    if len(blob) <= _HEADER.size:
+        raise DataError("Truncated group directory")
     _, shift, cut, n = _HEADER.unpack(blob[: _HEADER.size])
     end = _HEADER.size + n
     if not 1 <= shift <= 8 or not cut or cut % (1 << shift) or not n or end >= len(blob):
@@ -140,11 +146,19 @@ def split(blob):
     return _Slice(blob, _HEADER.size, end), _Slice(blob, end, len(blob)), shift, cut
 
 
+def _membership(blob, decoder):
+    from .compact_database import _ChunkedPostingMembership
+
+    if isinstance(blob, _ChunkedPostingMembership):
+        return blob
+    return _ChunkedPostingMembership(blob, decoder)
+
+
 def intersect(rows, decoder, low, high, limit):
     """Intersect lists of the same resolution in the inclusive skip range."""
-    from .compact_database import _ChunkedPostingMembership, _iter_posting_chunks
+    from .compact_database import _iter_posting_chunks
 
-    testers = [_ChunkedPostingMembership(blob, decoder) for blob in rows[1:]]
+    testers = [_membership(blob, decoder) for blob in rows[1:]]
     for tester in testers:
         low = max(low, tester.first_sid())
         high = min(high, tester.last_sid())
@@ -168,11 +182,34 @@ def intersect(rows, decoder, low, high, limit):
                 yield sid
 
 
-def _rows(reader, terms, low, high):
+def _groups(reader, blob, base, begin, end):
+    """Yield UTF-16 text for just the restart groups touched by the range."""
+    decoder = reader._dctx_text
+    groups = range(begin // 8, (end + 7) // 8)
+    if blob[0] == 254:
+        decode, book = decoder.stream_book
+        data = blob[2 + blob[1] :]
+        for i in groups:
+            yield i, decode(book, data, i), None
+    elif blob[0] == 255:
+        decode, book = decoder.book
+        data = blob[3 + int.from_bytes(blob[1:3], "little") :]
+        count = min(32, reader.summary["counts"]["sentences"] - base)
+        offset = 2 * ((count + 7) // 8)
+        for i in groups:
+            a = struct.unpack_from("<H", data, i * 2 - 2)[0] if i else 0
+            b = struct.unpack_from("<H", data, i * 2)[0]
+            yield i, decode(book, data[offset + a : offset + b]), None
+    else:
+        # A legacy Zstandard frame contains the whole block, including its header.
+        full = decoder.decompress(blob)
+        yield 0, split_block(full)[1], full
+
+
+def _rows(reader, terms, low, high, exact, block_cache):
     """Confirm script boundaries before ranking or counting a candidate."""
     import _manabi_phrases as codec
 
-    decoder = reader._dctx_text
     for bid in range(low >> 5, (high >> 5) + 1):
         base = bid << 5
         begin = max(0, low - base)
@@ -180,41 +217,31 @@ def _rows(reader, terms, low, high):
         row = reader.conn.execute(
             "SELECT zblob FROM text_blocks WHERE block_id=?", (bid,)
         ).fetchone()
-        if row is None:
+        if not row or not row[0]:
             raise DataError("Missing grouped text block")
         blob = row[0]
-        if blob[0] == 254:
-            decode, book = decoder.stream_book
-            data = blob[2 + blob[1] :]
-            mask = 0
-            for i in range(begin // 8, (end + 7) // 8):
-                mask |= codec.row_mask(terms, decode(book, data, i)) << (8 * i)
-        elif blob[0] == 255:
-            decode, book = decoder.book
-            data = blob[3 + int.from_bytes(blob[1:3], "little") :]
-            count = min(32, reader.summary["counts"]["sentences"] - base)
-            offset = 2 * ((count + 7) // 8)
-            mask = 0
-            for i in range(begin // 8, (end + 7) // 8):
-                a = struct.unpack_from("<H", data, i * 2 - 2)[0] if i else 0
-                b = struct.unpack_from("<H", data, i * 2)[0]
-                mask |= codec.row_mask(terms, decode(book, data[offset + a : offset + b])) << (
-                    8 * i
-                )
-        else:
-            from .pack_phrases import split_block
-
-            _, raw = split_block(decoder.decompress(blob))
-            mask = codec.row_mask(terms, raw)
-        mask &= (1 << end) - (1 << begin)
-        while mask:
-            yield base + (mask & -mask).bit_length() - 1
-            mask &= mask - 1
+        allowed = (1 << end) - (1 << begin)
+        block = None
+        for i, raw, full in _groups(reader, blob, base, begin, end):
+            mask = (codec.row_mask(terms, raw) << (8 * i)) & allowed
+            promote = block_cache is not None
+            while mask:
+                sid = base + (mask & -mask).bit_length() - 1
+                mask &= mask - 1
+                if exact and not all(sid in tester for tester in exact):
+                    continue
+                # Only promote confirmed hits, once per restart group. Keep
+                # previously materialized groups in the same 32-row block.
+                if promote:
+                    if block is None:
+                        block = reader._read_text_block(bid, block_cache, verified=(blob, full))
+                    if full is None:
+                        store_group(block.texts.rows, i, raw)
+                    promote = False
+                yield sid
 
 
-def _later(reader, rows, low, high):
-    from .compact_database import _ChunkedPostingMembership
-
+def _later(reader, rows, low, high, block_cache):
     decoder = reader._dctx_postings
     width = rows[0][2]
     same = [blob for _, blob, shift in rows if shift == width]
@@ -224,7 +251,7 @@ def _later(reader, rows, low, high):
     for _, blob, shift in rows:
         if shift == width:
             continue
-        tester = _ChunkedPostingMembership(blob, decoder)
+        tester = _membership(blob, decoder)
         low = max(low, tester.first_sid() << shift)
         high = min(high, ((tester.last_sid() + 1) << shift) - 1)
         if shift:
@@ -250,12 +277,10 @@ def _later(reader, rows, low, high):
                 continue
             a = max(left, sub << step)
             b = min(right, ((sub + 1) << step) - 1)
-            for sid in _rows(reader, terms, a, b):
-                if not exact or all(sid in tester for tester in exact):
-                    yield sid
+            yield from _rows(reader, terms, a, b, exact, block_cache)
 
 
-def _confirmed(reader, rows, low, high):
+def _confirmed(reader, rows, low, high, block_cache=None):
     # Cache only confirmed, ordered intersections. Do not cache the much
     # larger set of rejected groups. Ranking, exclusions and length checks
     # are still applied on each call. A partially consumed page can resume
@@ -275,7 +300,7 @@ def _confirmed(reader, rows, low, high):
             cache.popitem(last=False)
         hits = array("I")
         cache[key] = (hits, False)
-    for sid in _later(reader, rows, low, high):
+    for sid in _later(reader, rows, low, high, block_cache):
         if len(hits) < 1024:
             hits.append(sid)
         yield sid
@@ -283,12 +308,19 @@ def _confirmed(reader, rows, low, high):
         cache[key] = (hits, True)
 
 
-def matching_ids(reader, looked_up, limit):
+def matching_ids(reader, looked_up, limit, block_cache=None):
     # Partition at each term's transition so that every SID is visited
     # once, including when a phrase mixes exact and grouped postings.
     rows = [(term, *split(blob)) for _, term, blob in looked_up]
     stop = reader.summary["counts"]["sentences"]
     cuts = sorted({cut for _, _, _, _, cut in rows if 0 < cut < stop})
+    if cuts:
+        # Reuse exact filters across the head/tail transition. A large
+        # source directory can have thousands of skip entries.
+        for i in range(1, len(rows)):
+            term, head, tail, shift, cut = rows[i]
+            if not shift:
+                rows[i] = (term, _membership(head, reader._dctx_postings), tail, shift, cut)
     low = 0
     for end in (*cuts, stop):
         if low == 0:
@@ -298,5 +330,5 @@ def matching_ids(reader, looked_up, limit):
                 (term, tail, shift) if tail is not None and low >= cut else (term, head, 0)
                 for term, head, tail, shift, cut in rows
             ]
-            yield from _confirmed(reader, active, low, end - 1)
+            yield from _confirmed(reader, active, low, end - 1, block_cache)
         low = end

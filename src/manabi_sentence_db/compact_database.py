@@ -477,17 +477,22 @@ def _parse_posting_index(blob: bytes | sqlite3.Blob) -> tuple[bool, list[tuple[i
         return False, []
     if blob[0] == 0:
         return False, [(0, 1, len(blob) - 1, False)]
+    if blob[0] != 1 or len(blob) < 3:
+        raise DataError("Invalid posting header")
     (nchunks,) = struct.unpack("<H", blob[1:3])
     meta_start = 3
     data_off = meta_start + 8 * nchunks
-    header = blob if isinstance(blob, bytes) else blob[:data_off]
+    header = blob[meta_start:data_off]
     out = []
     cur = data_off
-    for i in range(nchunks):
-        first_sid, tagged_len = struct.unpack_from("<II", header, meta_start + 8 * i)
+    if not nchunks or len(header) != 8 * nchunks:
+        raise DataError("Invalid posting directory")
+    for first_sid, tagged_len in struct.iter_unpack("<II", header):
         length = tagged_len >> 1
         out.append((first_sid, cur, length, bool(tagged_len & 1)))
         cur += length
+    if cur != len(blob):
+        raise DataError("Invalid posting payload length")
     return True, out
 
 
@@ -1729,6 +1734,8 @@ class CompactCorpusReader:
         self,
         block_id: int,
         block_cache: dict[int, _TextBlock] | None = None,
+        *,
+        verified: tuple[bytes, bytes | None] | None = None,
     ) -> _TextBlock:
         if block_cache is not None:
             cached = block_cache.get(block_id)
@@ -1745,16 +1752,22 @@ class CompactCorpusReader:
                 if block_cache is not None:
                     block_cache[block_id] = cached_lru
                 return cached_lru
-        row = self.conn.execute(
-            "SELECT zblob FROM text_blocks WHERE block_id = ?", (block_id,)
-        ).fetchone()
-        if row is None:
-            raise KeyError(f"Unknown text block {block_id}")
-        if self._phrases:
-            unpacked = self._dctx_text.block(row[0])
+        if verified is not None:
+            # Group verification already fetched this blob. Legacy frames
+            # also supplied the full decompressed block, including its header.
+            blob, full = verified
+            unpacked = DenseBlock(full) if full is not None else self._dctx_text.block(blob)
         else:
-            raw = self._dctx_text.decompress(row[0])
-            unpacked = DenseBlock(raw) if self._dense else _unpack_text_block(raw)
+            row = self.conn.execute(
+                "SELECT zblob FROM text_blocks WHERE block_id = ?", (block_id,)
+            ).fetchone()
+            if row is None:
+                raise KeyError(f"Unknown text block {block_id}")
+            if self._phrases:
+                unpacked = self._dctx_text.block(row[0])
+            else:
+                raw = self._dctx_text.decompress(row[0])
+                unpacked = DenseBlock(raw) if self._dense else _unpack_text_block(raw)
         if self._text_cache_cap > 0:
             self._text_lru[block_id] = unpacked
             if len(self._text_lru) > self._text_cache_cap:
@@ -2176,7 +2189,10 @@ class CompactCorpusReader:
                     }
                 prefix = POSTING_CHUNK_SIZE if need_text_check else pool_limit
                 if self._grouped:
-                    candidates = matching_ids(self, looked_up, prefix)
+                    use_text = need_text_check or (rerank and sort not in {"none", "random"})
+                    candidates = matching_ids(
+                        self, looked_up, prefix, block_cache if use_text else None
+                    )
                 else:
                     candidates = intersect(
                         [row[2] for row in looked_up], self._dctx_postings,

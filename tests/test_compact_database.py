@@ -1324,7 +1324,7 @@ def test_confirmed_intersections_resume_and_stay_bounded(monkeypatch):
 
     starts = []
 
-    def visit(reader, rows, low, high):
+    def visit(reader, rows, low, high, block_cache):
         starts.append(low)
         yield from range(low, high + 1)
 
@@ -1398,6 +1398,72 @@ def test_native_group_matching_and_boundaries(phrase_codec):
     for invalid in (b"\x80", b"\0\0", _encode_varints(range(4097))):
         with pytest.raises(ValueError):
             codec.decode_varints(invalid, True)
+
+
+def test_reject_truncated_group_and_skip_directories():
+    import struct
+
+    from manabi_sentence_db.compact_database import _parse_posting_index
+    from manabi_sentence_db.grouped_index import split
+
+    for data in (b"", b"\x02", b"\x03", struct.pack("<BBII", 2, 3, 17, 1) + b"ab"):
+        with pytest.raises(DataError):
+            split(data)
+    for data in (b"\1", b"\1\1\0", struct.pack("<BHII", 1, 1, 0, 4) + b"x"):
+        with pytest.raises(DataError):
+            _parse_posting_index(data)
+
+
+def _check_group_transitions(lean, reader, codec):
+    """Force different cutoffs and every driver width over the same real text."""
+    from array import array
+    from contextlib import ExitStack
+    from itertools import chain, islice
+
+    from manabi_sentence_db.compact_database import _iter_posting_chunks, _pack_posting_blob
+    from manabi_sentence_db.grouped_index import matching_ids, split
+
+    count = reader.summary["counts"]["sentences"]
+    allowed = list(range(0, count, 2))
+    expected = set(allowed)
+    rows = [(len(allowed), "_en", _pack_posting_blob(allowed, zstandard.ZstdCompressor()))]
+    cuts = set()
+    for term, shift, cutoff in (("東京", 3, 128), ("電車", 5, 512), ("仕事", 7, 1024)):
+        with ExitStack() as stack:
+            df, blob = lean._lookup_posting(term, stack)
+            chunks = list(_iter_posting_chunks(blob, lean._dctx_postings))
+        expected.intersection_update(chain.from_iterable(chunks))
+        packed = tuple(array("I", chunk).tobytes() for chunk in chunks)
+        grouped = codec.group_posting(reader._models["gaps"], packed, shift, cutoff)
+        cuts.add(split(grouped)[3])
+        rows.append((df, term, grouped))
+    assert cuts == {128, 512, 1024}
+    hits = sorted(expected)
+    assert all(
+        any(lo <= sid < hi for sid in hits)
+        for lo, hi in ((0, 128), (128, 512), (512, 1024), (1024, count))
+    )
+    for i in range(len(rows)):
+        order = rows[i:] + rows[:i]
+        cache = {}
+        reader._group_hits.clear()
+        reader._text_lru.clear()
+
+        def matches():
+            return matching_ids(reader, order, 4096, cache)
+
+        # Stop within a group and resume, including an exact primary list.
+        n = next(j + 1 for j, sid in enumerate(hits) if sid >= 1024)
+        assert list(islice(matches(), n)) == hits[:n]
+        assert list(matches()) == hits
+        assert list(matches()) == hits
+        assert set(cache) == {sid // 32 for sid in hits if sid >= 128}
+        for sid in hits:
+            if sid >= 128:
+                texts = cache[sid // 32].texts
+                # Inspect the lazy slots directly. Accessing texts[index]
+                # would hide a missing promotion by re-decoding the group.
+                assert getattr(texts, "rows", texts)[sid % 32] == lean.get_sentence(sid)["text"]
 
 
 def test_page_packing_preserves_every_record():
@@ -1516,6 +1582,7 @@ def test_resident_script_runs_chunk_boundaries_and_integrity(tmp_path, phrase_co
         assert new.conn.execute(
             "SELECT count(*) FROM hot_postings WHERE substr(blob,1,1)=X'02'"
         ).fetchone()[0] > 0
+        _check_group_transitions(old, new, phrase_codec)
         for query in ("仕事", "電車 仕事", "電車 東京", "写真 仕事", "電車 source:tatoeba-ja"):
             for offset in (0, 99, 150, 1330, 4100):
                 options = dict(offset=offset, limit=5, sort="none")

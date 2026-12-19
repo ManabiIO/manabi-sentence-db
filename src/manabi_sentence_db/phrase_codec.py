@@ -40,6 +40,15 @@ def load_models(conn, dictionaries):
     dictionaries["templates"] = tuple(zstandard.decompress(models["work_templates"]).split(b"\n"))
 
 
+def store_group(rows, group, raw):
+    """Materialize one restart group, including a short final group."""
+    start = 8 * group
+    lines = raw.decode("utf-16le").split("\n")
+    if len(lines) != min(8, len(rows) - start):
+        raise DataError("Invalid phrase group")
+    rows[start : start + 8] = lines
+
+
 class PhraseRows:
     __slots__ = ("book", "data", "offsets", "rows")
 
@@ -63,13 +72,9 @@ class PhraseRows:
             if index < 0:
                 index += len(self.rows)
             group = index // 8
-            start = group * 8
             frame = self.data[self.offsets[group] : self.offsets[group + 1]]
             decode, model = self.book
-            lines = decode(model, frame).decode("utf-16le").split("\n")
-            if len(lines) != min(8, len(self.rows) - start):
-                raise DataError("Invalid phrase group")
-            self.rows[start : start + 8] = lines
+            store_group(self.rows, group, decode(model, frame))
             value = self.rows[index]
         return value
 

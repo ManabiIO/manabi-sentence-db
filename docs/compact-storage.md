@@ -23,9 +23,13 @@ immutable. The reader also supports the older formats for rollback.
   Source, English and translation filters stay exact.
 * A search intersects the lists in order. The reader decompresses only
   the candidate ranges and checks whole script runs before a match counts
-  toward the scan limit, sort order or page. This also distinguishes
-  東京 from 東京駅. At most 16 intersections per reader retain the first
-  1,024 confirmed 32-bit IDs each. A deeper request resumes after the last
+  toward the scan limit, sort order or page. This distinguishes 東京 from
+  東京駅. When filtering or ranking needs text, the reader puts confirmed
+  groups directly into the existing bounded block caches. Rejected groups
+  stay out. Exact source and translation filters share one skip directory
+  across the transition from individual IDs to groups. At most 16
+  intersections per reader retain the first 1,024 confirmed 32-bit IDs
+  each. A deeper request resumes after the last
   confirmed ID. Per-query exclusions, length limits and ranking still run.
   The native filter uses sorted IDs occupying at most 16 KiB per active
   secondary chunk. The reader caches up to 32 small translation records
@@ -62,6 +66,7 @@ uv run --locked python -m manabi_sentence_db.repack_compact "$lean" "$target" --
 uv run --locked python benchmarks/verify_compact_storage.py "$lean" "$target" --workers 6
 uv run --locked python benchmarks/compact_memory.py "$target"
 uv run --locked python benchmarks/compact_memory.py "$target" --readers 8
+uv run --locked python benchmarks/compact_memory.py "$target" --readers 8 --rounds 12 --citations 500
 uv run --locked python benchmarks/compact_storage.py --baseline "$stem.compact.sqlite3" --candidate "$target" --rounds 100
 ```
 
@@ -72,22 +77,46 @@ and every non-index table with the checked lean v6 input. The final
 directory change preserved every table row and all 18,798 directory
 entries were checked. Additional comparisons covered 3,000 random sentence
 reads, 6,000 rare keys, 750 searches, 200 deeper pages and 14 broader
-queries. All returned identical results.
+queries. All returned identical results. Another 114 searches with the
+text and work LRUs disabled matched the previous v8 reader. The regression
+suite also forces 8-, 32- and 128-row groups with different transition
+points, an exact filter and a partially consumed page.
 
 ### V8 memory and latency
 
-Each run started a new process on the same Mac. Each reader ran
-16 searches and 7,100 scattered primary citation reads. Values are process
-high-water marks including Python, in decimal MB. Threads share the models.
-Three single-reader runs peaked at 78.5, 81.0 and 86.3 MB. The table shows
-the median single-reader run and one eight-reader run. File cache outside
-the process, other processes and overlapping deployments use additional
-memory.
+Each run started a new process on the same Mac. Threads shared the
+decoder models. The first test ran 16 searches and 7,100 scattered primary
+citation reads per reader. Peak RSS includes Python. The three single-reader
+peaks were 78.1, 78.2 and 78.5 MB. The table shows the median by peak RSS
+and one eight-reader run, in decimal MB. The filesystem cache outside
+the process, other processes and overlapping deployments use extra memory.
 
-| Readers | Before open | After open | After searches | Overall peak | Slowest open |
+| Readers | Before open | Peak after open | Peak after searches | Overall peak | Slowest open |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | 29.3 | 73.0 | 79.8 | 81.0 | 41.7 ms |
-| 8 | 29.1 | 84.7 | 136.4 | 142.5 | 56.9 ms |
+| 1 | 29.6 | 69.9 | 77.0 | 78.2 | 39.3 ms |
+| 8 | 30.1 | 87.4 | 138.2 | 143.9 | 61.1 ms |
+
+A separate test kept the readers open for 12 rounds. Each reader ran the
+16 searches in shuffled order after the first round and read 500 random
+primary citations each round. Current RSS was sampled with `ps` at barriers
+while all readers were still live. Times include contention and pool all
+search types. They exclude citation reads and time spent at barriers.
+
+| Reader version | Threads | RSS after round 1 (MB) | RSS after round 12 (MB) | Peak (MB) | Search p50 (ms) | Search p95 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| v8 | 1 | 80.6 | 81.6 | 81.6 | 2.7 | 15.4 |
+| v8 | 2 | 88.2 | 89.2 | 89.2 | 4.3 | 16.1 |
+| v8 | 8 | 140.5 | 141.5 | 141.5 | 50.8 | 253.3 |
+| v8 repeat run | 8 | 143.1 | 144.3 | 144.3 | 54.9 | 249.4 |
+| v8 at `af254f5` | 8 | 141.5 | 142.9 | 142.9 | 49.3 | 222.5 |
+| lean v6 at `785a131` | 8 | 150.3 | 151.3 | 151.3 | 71.9 | 351.7 |
+
+With eight threads, p95 rose from 222.5 ms on the previous v8 reader to
+249–253 ms. These were separate runs with uncontrolled filesystem caching.
+For a latency-sensitive service, start with two active searches per process
+and measure queueing under the expected request mix. The benchmark excludes
+queueing before a request reaches a reader. The runs do not establish a
+throughput limit or a long-term memory ceiling.
 
 The results below are 100 paired rounds against archived v2 and lean v6
 readers. Fresh means empty per-reader caches. Repeat measures immediate
@@ -96,14 +125,20 @@ uncontrolled. These measurements cover SQLite citation retrieval.
 The [I+1 scope](#i1-scope) section explains what the Django service
 handles separately.
 
-All 19 workloads improved over v2 at the median and p95 for both fresh
-and repeated reads. Relative to lean v6, the largest fresh median cost
-was the offset-500 search for 日本 東京, from 17.55 to 27.48 ms. Its
-repeat fell from 7.67 to 1.35 ms. Source filtering and a mixed-resolution
-intersection also added about 1.3–1.4 ms on a fresh reader. Keep lean v6
-available for workloads dominated by deep, uncached intersections.
-Checking candidate text can require extra random reads when filesystem
-pages are cold. The benchmarks do not establish a cold-disk guarantee.
+All 19 workloads improved over v2 at median and p95 on fresh and repeated
+reads. On a fresh reader, lean v6 was still faster for 日本 東京 at offset
+500 (17.06 vs 24.19 ms) and 東京 京都 (2.74 vs 3.97 ms). Repeat medians
+favored v8 (1.43 vs 7.93 ms and 0.41 vs 1.01 ms respectively). Keep
+lean v6 available for workloads dominated by deep, uncached intersections.
+Candidate verification can incur extra random reads on a cold filesystem.
+
+A separate 100-round comparison on the identical v8 file isolated the
+reader changes since `af254f5`. The median fresh source-filtered search
+fell from 3.61 to 2.64 ms and the offset-500 search fell from 29.10 to
+27.33 ms. The latter made 1,347 SQLite execute calls, down from 1,734 in a
+profiled run. Its repeat median rose from 1.39 to 1.52 ms. The fresh
+three-term median also rose from 32.58 to 33.63 ms while its p95 fell
+from 48.52 to 43.39 ms. The native codec and file format are unchanged.
 
 The three-term case is 日本 東京 ある and the mixed-resolution case is
 東京 京都. The CLI uses the current reader on both sides, so its baseline
@@ -112,47 +147,47 @@ comparisons below isolate the change from the prior code and data together.
 
 | Workload | Fresh p50, v2 (`6dee9de`) → v8 (ms) | Fresh p95 | Repeat p50 | Repeat p95 |
 | --- | ---: | ---: | ---: | ---: |
-| japanese | 2.523 → 1.612 | 2.877 → 1.898 | 0.732 → 0.213 | 0.842 → 0.252 |
-| common_term | 4.107 → 1.484 | 4.961 → 1.719 | 2.366 → 0.201 | 2.939 → 0.258 |
-| source | 10.724 → 3.556 | 12.599 → 5.500 | 8.132 → 0.815 | 8.947 → 0.926 |
-| rare | 2.656 → 1.837 | 3.002 → 2.126 | 0.518 → 0.212 | 0.584 → 0.250 |
-| cold_term | 3.023 → 2.156 | 3.407 → 2.553 | 0.341 → 0.189 | 0.385 → 0.210 |
-| common_translation | 13.333 → 2.113 | 15.157 → 2.389 | 12.001 → 0.898 | 14.085 → 1.012 |
-| japanese_inflection | 3.572 → 2.067 | 4.075 → 2.443 | 0.846 → 0.320 | 0.959 → 0.380 |
-| english_phrase | 6.041 → 1.356 | 6.616 → 1.614 | 4.954 → 0.466 | 5.574 → 0.594 |
-| filtered | 19.428 → 3.721 | 22.423 → 4.128 | 15.007 → 1.617 | 18.835 → 1.785 |
-| paging | 10.990 → 5.784 | 17.267 → 6.691 | 3.056 → 1.060 | 3.524 → 1.250 |
-| multiple_terms | 5.928 → 2.143 | 7.721 → 2.434 | 3.878 → 0.523 | 4.283 → 0.622 |
-| exclusion | 2.247 → 1.435 | 2.462 → 1.759 | 0.796 → 0.274 | 0.930 → 0.364 |
-| mixed_language | 4.696 → 0.856 | 5.189 → 1.034 | 4.093 → 0.234 | 4.352 → 0.291 |
-| three_terms | 182.421 → 31.933 | 200.992 → 38.036 | 179.022 → 0.619 | 209.087 → 0.701 |
-| deep_intersection | 41.170 → 28.355 | 46.007 → 35.786 | 22.633 → 1.377 | 24.793 → 1.710 |
-| mixed_group_sizes | 6.562 → 4.526 | 7.488 → 5.321 | 3.554 → 0.436 | 3.997 → 0.489 |
-| scattered_reads | 6.966 → 3.853 | 8.283 → 4.419 | 1.492 → 0.341 | 1.872 → 0.506 |
-| primary_citation_hydration | 1.216 → 0.917 | 1.413 → 1.288 | 0.200 → 0.055 | 0.234 → 0.064 |
-| scattered_100_citations | 8.734 → 5.061 | 10.016 → 6.240 | 1.193 → 0.280 | 1.375 → 0.311 |
+| japanese | 2.439 → 1.515 | 3.197 → 2.108 | 0.691 → 0.196 | 0.920 → 0.331 |
+| common_term | 3.871 → 1.337 | 5.007 → 2.058 | 2.157 → 0.180 | 3.376 → 0.254 |
+| source | 10.270 → 2.431 | 12.707 → 3.337 | 7.736 → 0.577 | 9.245 → 0.813 |
+| rare | 2.535 → 1.721 | 3.149 → 2.204 | 0.485 → 0.195 | 0.683 → 0.280 |
+| cold_term | 2.820 → 1.901 | 3.978 → 2.752 | 0.311 → 0.174 | 0.432 → 0.227 |
+| common_translation | 13.072 → 1.980 | 14.543 → 2.704 | 11.654 → 0.831 | 13.367 → 1.082 |
+| japanese_inflection | 3.398 → 1.964 | 4.854 → 2.739 | 0.796 → 0.302 | 1.139 → 0.429 |
+| english_phrase | 5.797 → 1.286 | 7.335 → 1.808 | 4.706 → 0.446 | 5.964 → 0.666 |
+| filtered | 18.770 → 3.511 | 22.165 → 4.773 | 14.541 → 1.528 | 17.697 → 1.907 |
+| paging | 10.822 → 5.480 | 14.476 → 7.772 | 2.917 → 1.007 | 3.607 → 1.344 |
+| multiple_terms | 5.728 → 1.969 | 7.010 → 2.926 | 3.724 → 0.489 | 4.500 → 0.670 |
+| exclusion | 2.137 → 1.334 | 2.979 → 1.895 | 0.764 → 0.259 | 1.033 → 0.357 |
+| mixed_language | 4.557 → 0.795 | 5.765 → 1.147 | 3.980 → 0.222 | 4.742 → 0.332 |
+| three_terms | 181.095 → 29.580 | 199.846 → 39.376 | 178.698 → 0.600 | 208.758 → 0.815 |
+| deep_intersection | 40.254 → 24.691 | 48.278 → 36.596 | 22.518 → 1.442 | 24.772 → 1.855 |
+| mixed_group_sizes | 6.437 → 4.041 | 7.749 → 5.356 | 3.438 → 0.407 | 4.129 → 0.551 |
+| scattered_reads | 6.615 → 3.565 | 9.066 → 5.466 | 1.384 → 0.334 | 1.897 → 0.496 |
+| primary_citation_hydration | 1.180 → 0.858 | 1.620 → 1.191 | 0.193 → 0.051 | 0.240 → 0.062 |
+| scattered_100_citations | 8.378 → 4.605 | 10.468 → 6.266 | 1.131 → 0.274 | 1.514 → 0.360 |
 
 | Workload | Fresh p50, lean v6 (`785a131`) → v8 (ms) | Fresh p95 | Repeat p50 | Repeat p95 |
 | --- | ---: | ---: | ---: | ---: |
-| japanese | 1.499 → 1.543 | 3.785 → 4.066 | 0.303 → 0.209 | 0.461 → 0.307 |
-| common_term | 1.326 → 1.364 | 2.619 → 3.001 | 0.255 → 0.192 | 0.500 → 0.322 |
-| source | 2.132 → 3.438 | 4.985 → 6.809 | 0.939 → 0.800 | 1.238 → 1.260 |
-| rare | 1.695 → 1.755 | 4.191 → 2.790 | 0.311 → 0.206 | 0.476 → 0.279 |
-| cold_term | 1.981 → 2.021 | 4.894 → 3.644 | 0.176 → 0.183 | 0.416 → 0.217 |
-| common_translation | 2.649 → 1.991 | 5.331 → 5.737 | 1.627 → 0.889 | 2.039 → 1.149 |
-| japanese_inflection | 1.916 → 1.972 | 3.415 → 2.669 | 0.408 → 0.308 | 0.780 → 0.390 |
-| english_phrase | 1.240 → 1.245 | 2.471 → 1.849 | 0.495 → 0.452 | 0.625 → 0.649 |
-| filtered | 7.409 → 3.603 | 13.066 → 6.541 | 5.488 → 1.597 | 8.690 → 2.152 |
-| paging | 6.035 → 5.657 | 10.881 → 8.498 | 1.682 → 1.056 | 3.459 → 1.562 |
-| multiple_terms | 2.706 → 2.029 | 4.870 → 3.455 | 1.293 → 0.514 | 2.644 → 0.627 |
-| exclusion | 1.334 → 1.372 | 2.362 → 1.829 | 0.328 → 0.268 | 0.427 → 0.325 |
-| mixed_language | 1.046 → 0.804 | 2.978 → 1.198 | 0.646 → 0.228 | 1.401 → 0.323 |
-| three_terms | 55.917 → 30.924 | 102.448 → 60.883 | 53.153 → 0.622 | 79.114 → 0.746 |
-| deep_intersection | 17.554 → 27.476 | 50.317 → 53.033 | 7.671 → 1.348 | 19.523 → 1.614 |
-| mixed_group_sizes | 2.971 → 4.399 | 6.477 → 9.925 | 1.035 → 0.430 | 1.589 → 1.068 |
-| scattered_reads | 3.614 → 3.684 | 9.399 → 12.304 | 0.333 → 0.335 | 0.451 → 0.486 |
-| primary_citation_hydration | 0.815 → 0.852 | 1.540 → 1.763 | 0.169 → 0.053 | 0.210 → 0.062 |
-| scattered_100_citations | 4.744 → 4.838 | 10.804 → 13.222 | 0.271 → 0.279 | 0.350 → 0.391 |
+| japanese | 1.412 → 1.503 | 1.857 → 2.096 | 0.293 → 0.198 | 0.367 → 0.250 |
+| common_term | 1.254 → 1.319 | 1.659 → 1.691 | 0.246 → 0.184 | 0.310 → 0.231 |
+| source | 2.033 → 2.389 | 3.432 → 3.207 | 0.908 → 0.585 | 1.254 → 0.684 |
+| rare | 1.605 → 1.664 | 2.518 → 2.232 | 0.298 → 0.198 | 0.401 → 0.248 |
+| cold_term | 1.844 → 1.905 | 2.684 → 2.693 | 0.168 → 0.178 | 0.203 → 0.217 |
+| common_translation | 2.556 → 1.901 | 3.149 → 2.576 | 1.569 → 0.858 | 1.983 → 1.082 |
+| japanese_inflection | 1.810 → 1.868 | 2.505 → 2.611 | 0.392 → 0.303 | 0.520 → 0.403 |
+| english_phrase | 1.158 → 1.205 | 1.430 → 1.681 | 0.473 → 0.445 | 0.546 → 0.534 |
+| filtered | 7.106 → 3.411 | 10.009 → 4.109 | 5.346 → 1.548 | 5.982 → 1.731 |
+| paging | 5.793 → 5.384 | 10.367 → 9.179 | 1.654 → 1.013 | 1.948 → 1.227 |
+| multiple_terms | 2.635 → 1.943 | 4.118 → 2.662 | 1.282 → 0.500 | 1.683 → 0.651 |
+| exclusion | 1.228 → 1.284 | 2.103 → 1.948 | 0.312 → 0.257 | 0.467 → 0.345 |
+| mixed_language | 0.999 → 0.757 | 1.593 → 1.021 | 0.646 → 0.220 | 0.854 → 0.288 |
+| three_terms | 58.115 → 29.451 | 82.144 → 43.653 | 56.347 → 0.591 | 73.954 → 0.775 |
+| deep_intersection | 17.060 → 24.190 | 23.901 → 35.530 | 7.928 → 1.425 | 12.435 → 1.827 |
+| mixed_group_sizes | 2.739 → 3.970 | 3.848 → 5.572 | 1.007 → 0.408 | 1.191 → 0.488 |
+| scattered_reads | 3.420 → 3.466 | 5.239 → 4.439 | 0.318 → 0.325 | 0.410 → 0.394 |
+| primary_citation_hydration | 0.782 → 0.832 | 1.085 → 1.103 | 0.163 → 0.053 | 0.193 → 0.064 |
+| scattered_100_citations | 4.453 → 4.473 | 6.022 → 6.722 | 0.265 → 0.271 | 0.313 → 0.326 |
 
 ## Lean v6
 
