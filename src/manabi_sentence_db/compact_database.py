@@ -53,6 +53,7 @@ from .compact_codec import (
     occurrence_pairs,
 )
 from .compact_terms import lookup_term
+from .phrase_codec import PHRASE_VERSION, PhraseDecoder, PhraseWorks, PostingDecoder, load_models
 from .serialization import DataError, canonical_json, sha256_file
 
 SCHEMA_VERSION = "compact-serving-v2"
@@ -509,9 +510,7 @@ class _ChunkedPostingMembership:
                 last_idx = len(self._chunks) - 1
                 _, off, length, is_zst = self._chunks[last_idx]
                 raw = self._blob[off : off + length]
-                if is_zst:
-                    raw = self._dctx.decompress(raw)
-                sids = _decode_varints(raw)
+                sids = _posting_ids(raw, is_zst, self._dctx, self._first_sids[last_idx])
                 self._cache[last_idx] = set(sids)
                 self._last_sid_val = sids[-1] if sids else -1
         return self._last_sid_val
@@ -528,9 +527,7 @@ class _ChunkedPostingMembership:
                 return self._cache[idx]
             _, off, length, is_zst = self._chunks[idx]
             raw = self._blob[off : off + length]
-            if is_zst:
-                raw = self._dctx.decompress(raw)
-            s = set(_decode_varints(raw))
+            s = set(_posting_ids(raw, is_zst, self._dctx, first))
             self._cache[idx] = s
         return s
 
@@ -567,6 +564,16 @@ class _ChunkedPostingMembership:
         return sid in self._chunk_set(idx)
 
 
+def _posting_ids(raw, compressed, decoder, first, stream=False, limit=POSTING_CHUNK_SIZE):
+    if compressed:
+        # Ordinary Zstandard frames start with 0x28. The v5 marker
+        # distinguishes adaptive gaps while preserving skip directories.
+        if raw[0] == 0xA5:
+            return decoder.gaps(raw, first, limit, stream)
+        raw = decoder.decompress(raw)
+    return _iter_varints(raw) if stream else _decode_varints(raw)
+
+
 def _iter_posting_chunks(
     blob: bytes | sqlite3.Blob,
     dctx: zstandard.ZstdDecompressor,
@@ -574,8 +581,21 @@ def _iter_posting_chunks(
     max_sid: int | None = None,
     *,
     stream: bool = False,
+    prefix_limit: int = POSTING_CHUNK_SIZE,
 ):
     """Skip disjoint chunks and optionally stream IDs for early stopping."""
+    if stream and not min_sid and max_sid is None and blob and blob[0] == 1:
+        # Unfiltered searches usually stop inside the first chunk. Read the
+        # skip entries as needed instead of parsing a multi-megabyte list's
+        # entire directory to find its first results.
+        count = struct.unpack("<H", blob[1:3])[0]
+        offset = 3 + 8 * count
+        for i in range(count):
+            first, tagged = struct.unpack("<II", blob[3 + 8 * i : 11 + 8 * i])
+            end = offset + (tagged >> 1)
+            yield _posting_ids(blob[offset:end], tagged & 1, dctx, first, True, prefix_limit)
+            offset = end
+        return
     is_chunked, offsets = _parse_posting_index(blob)
     if not offsets:
         return
@@ -593,9 +613,7 @@ def _iter_posting_chunks(
         if max_sid is not None and first_sid > max_sid:
             break
         raw = blob[off : off + length]
-        if is_zst:
-            raw = dctx.decompress(raw)
-        yield _iter_varints(raw) if stream else _decode_varints(raw)
+        yield _posting_ids(raw, is_zst, dctx, first_sid, stream, prefix_limit)
 
 
 def _decode_posting_prefix(blob: bytes, dctx: zstandard.ZstdDecompressor, limit: int) -> list[int]:
@@ -659,9 +677,14 @@ def _decode_work_row(row: list, source_id_by_num: dict[int, str], license_by_num
     source_id = source_id_by_num[source_num]
     if len(row) == 8:
         base, site_title = _WIKI_BASES[source_id]
-        url = f"{base}/wiki/{quote(title.replace(' ', '_'), safe='()')}"
-        hist_url = f"{base}/w/index.php?{urlencode({'title': title, 'action': 'history'})}"
-        rev_url = f"{base}/w/index.php?oldid={quote(rev_id, safe='')}" if rev_id else ""
+        # The article path and history query differ only in their treatment
+        # of spaces and parentheses. Percent-encode the Unicode title once.
+        escaped = quote(title, safe="")
+        article = escaped.replace("%20", "_").replace("%28", "(").replace("%29", ")")
+        url = f"{base}/wiki/{article}"
+        hist_url = f"{base}/w/index.php?title={escaped.replace('%20', '+')}&action=history"
+        revision_id = rev_id if rev_id.isascii() and rev_id.isdecimal() else quote(rev_id, safe="")
+        rev_url = f"{base}/w/index.php?oldid={revision_id}" if rev_id else ""
         attr_text = f"{title} — {site_title} contributors; see revision history"
         attr_url = hist_url
     else:
@@ -1439,7 +1462,7 @@ class _WorkLines:
         return self.decoded[offset]
 
 
-_WorkBlock = list[str] | _WorkLines
+_WorkBlock = list[str] | _WorkLines | PhraseWorks
 _TextBlock = list[tuple[int, int, int, str]] | DenseBlock
 
 
@@ -1537,7 +1560,7 @@ def _file_key(path: Path):
     return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
 
 
-def _dictionaries(conn, key):
+def _dictionaries(conn, key, phrases):
     # Immutable databases only. Keep a single generation shared by worker
     # threads. A swap during open bypasses the cache and reads the open inode.
     global _last_generation, _last_dictionaries
@@ -1549,6 +1572,8 @@ def _dictionaries(conn, key):
             for name, raw in conn.execute("SELECT k, v FROM meta WHERE k GLOB 'zdict_*'")
             if raw
         }
+        if phrases:
+            load_models(conn, dictionaries)
         if key is not None:
             _last_generation, _last_dictionaries = key, dictionaries
         return dictionaries
@@ -1561,7 +1586,7 @@ class CompactCorpusReader:
         self,
         path: Path,
         *,
-        mmap_bytes: int = 0,
+        mmap_bytes: int | None = None,
         text_cache_blocks: int = 512,
         work_cache_blocks: int = 256,
     ) -> None:
@@ -1577,21 +1602,34 @@ class CompactCorpusReader:
         self.conn = sqlite3.connect(uri, uri=True)
         try:
             self.conn.execute("PRAGMA query_only = ON")
-            if mmap_bytes > 0:
+            if mmap_bytes is not None and mmap_bytes > 0:
                 self.conn.execute(f"PRAGMA mmap_size = {int(mmap_bytes)}")
-            meta = dict(self.conn.execute("SELECT k, v FROM meta WHERE k NOT GLOB 'zdict_*'"))
+            # Scan the short list of keys. Searching this WITHOUT ROWID tree
+            # by key can pull large dictionary overflow pages into each open.
+            meta = dict(self.conn.execute(
+                "SELECT k, v FROM meta WHERE k NOT GLOB 'zdict_*' "
+                "AND k NOT IN ('phrase_book','gap_model','work_templates')"
+            ))
             if "summary_json" not in meta:
                 raise DataError(f"Compact database missing meta.summary_json: {self.path}")
             self.summary = json.loads(meta["summary_json"].decode("utf-8"))
-            self._refined = self.summary.get("schema_version") == REFINED_VERSION
+            self._phrases = self.summary.get("schema_version") == PHRASE_VERSION
+            if self._phrases and mmap_bytes is None:
+                # Map the text region of immutable generations when supported.
+                # An explicit zero keeps ordinary SQLite page reads.
+                self.conn.execute("PRAGMA mmap_size = 2147418112")
+            self._refined = self._phrases or self.summary.get("schema_version") == REFINED_VERSION
             self._work_block_size = REFINED_WORK_SIZE if self._refined else WORK_BLOCK_SIZE
             self._dense = self._refined or self.summary.get("schema_version") == DENSE_VERSION
             self._flag_has_en_exact = meta.get("flag_has_en_exact") == b"1"
             dictionaries = _dictionaries(
-                self.conn, file_key if _file_key(resolved) == file_key else None
+                self.conn, file_key if _file_key(resolved) == file_key else None, self._phrases
             )
             if self._refined:
-                self._dctx_text = BlockDecoder(dictionaries, "zdict_text")
+                self._dctx_text = (
+                    PhraseDecoder(dictionaries) if self._phrases
+                    else BlockDecoder(dictionaries, "zdict_text")
+                )
                 self._dctx_work = BlockDecoder(dictionaries, "zdict_work_blocks")
             else:
                 self._dctx_text = zstandard.ZstdDecompressor(dict_data=dictionaries.get("zdict_text"))
@@ -1599,6 +1637,11 @@ class CompactCorpusReader:
             self._dctx_tr = zstandard.ZstdDecompressor(dict_data=dictionaries.get("zdict_tr"))
             self._dctx_terms = zstandard.ZstdDecompressor(dict_data=dictionaries.get("zdict_term_blocks"))
             self._dctx_plain = zstandard.ZstdDecompressor()
+            self._templates = dictionaries.get("templates")
+            self._dctx_postings = (
+                PostingDecoder(self._dctx_plain, dictionaries["gaps"])
+                if self._phrases else self._dctx_plain
+            )
             self.source_id_by_num = {
                 num: sid
                 for num, sid in self.conn.execute("SELECT source_num, source_id FROM sources")
@@ -1644,8 +1687,11 @@ class CompactCorpusReader:
         ).fetchone()
         if row is None:
             raise KeyError(f"Unknown text block {block_id}")
-        raw = self._dctx_text.decompress(row[0])
-        unpacked = DenseBlock(raw) if self._dense else _unpack_text_block(raw)
+        if self._phrases:
+            unpacked = self._dctx_text.block(row[0])
+        else:
+            raw = self._dctx_text.decompress(row[0])
+            unpacked = DenseBlock(raw) if self._dense else _unpack_text_block(raw)
         if self._text_cache_cap > 0:
             self._text_lru[block_id] = unpacked
             if len(self._text_lru) > self._text_cache_cap:
@@ -1675,14 +1721,18 @@ class CompactCorpusReader:
             if row is None:
                 raise KeyError(f"Unknown work {work_num}")
             raw = self._dctx_work.decompress(row[0])
-            lines = _WorkLines(raw) if self._dense else raw.decode("utf-8").split("\n")
+            if self._phrases:
+                lines = PhraseWorks(raw, self._templates if row[0][0] >= 128 else None)
+            else:
+                lines = _WorkLines(raw) if self._dense else raw.decode("utf-8").split("\n")
             if self._work_cache_cap > 0:
                 self._work_lru[block_id] = lines
                 if len(self._work_lru) > self._work_cache_cap:
                     self._work_lru.popitem(last=False)
             if work_block_cache is not None:
                 work_block_cache[block_id] = lines
-        return _decode_work_row(json.loads(lines[offset]), self.source_id_by_num, self.license_by_num)
+        record = lines[offset] if self._phrases else json.loads(lines[offset])
+        return _decode_work_row(record, self.source_id_by_num, self.license_by_num)
 
     def _decode_translations(self, zblob: bytes) -> list[dict]:
         rows = json.loads(self._dctx_tr.decompress(zblob).decode("utf-8"))
@@ -2021,7 +2071,7 @@ class CompactCorpusReader:
                         "results": [],
                     }
                 _, _, rarest_blob = looked_up[0]
-                testers = [_ChunkedPostingMembership(row[2], self._dctx_plain) for row in looked_up[1:]]
+                testers = [_ChunkedPostingMembership(row[2], self._dctx_postings) for row in looked_up[1:]]
                 min_sid = max((t.first_sid() for t in testers), default=0)
                 max_sid = min((t.last_sid() for t in testers), default=None)
                 if max_sid is not None and min_sid > max_sid:
@@ -2038,8 +2088,9 @@ class CompactCorpusReader:
                 stop_scan = False
                 rest = testers[1:]
                 for chunk in _iter_posting_chunks(
-                    rarest_blob, self._dctx_plain, min_sid=min_sid, max_sid=max_sid,
+                    rarest_blob, self._dctx_postings, min_sid=min_sid, max_sid=max_sid,
                     stream=not testers,
+                    prefix_limit=pool_limit if not testers and not need_text_check else POSTING_CHUNK_SIZE,
                 ):
                     # Filter whole ranges with the first secondary posting.
                     # Remaining predicates still short-circuit per candidate.
@@ -2259,11 +2310,11 @@ def verify_compact_database(
             ).fetchone()
             meta_schema = schema_row[0].decode("utf-8") if schema_row else None
             summary_schema = reader.summary.get("schema_version")
-            supported = (SCHEMA_VERSION, DENSE_VERSION, REFINED_VERSION)
+            supported = (SCHEMA_VERSION, DENSE_VERSION, REFINED_VERSION, PHRASE_VERSION)
             if meta_schema != summary_schema or meta_schema not in supported:
                 raise DataError(
                     f"Unsupported schema_version: meta={meta_schema!r}, summary={summary_schema!r} "
-                    f"(expected {SCHEMA_VERSION!r}, {DENSE_VERSION!r} or {REFINED_VERSION!r})"
+                    f"(expected one of {supported!r})"
                 )
 
             fts_mode = reader.summary.get("fts_mode")

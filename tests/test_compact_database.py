@@ -1081,3 +1081,140 @@ def test_refined_work_block_boundaries(tmp_path):
         assert after.conn.execute("SELECT count(*) FROM work_blocks").fetchone()[0] == 4
         for sid in range(97):
             assert after.get_sentence(sid) == before.get_sentence(sid)
+
+
+@pytest.fixture(scope="module")
+def phrase_codec(tmp_path_factory):
+    import importlib
+    import shutil
+    import sys
+
+    from manabi_sentence_db.build_phrase_codec import build
+
+    if importlib.util.find_spec("_manabi_phrases") is None:
+        if not shutil.which("c++"):
+            pytest.skip("v5 requires a C++17 compiler")
+        output = tmp_path_factory.mktemp("native") / "codec"
+        build(output)
+        with pytest.MonkeyPatch.context() as patch:
+            patch.syspath_prepend(str(output))
+            yield importlib.import_module("_manabi_phrases")
+            sys.modules.pop("_manabi_phrases", None)
+    else:
+        yield importlib.import_module("_manabi_phrases")
+
+
+def test_v5_roundtrip(tmp_path, phrase_codec):
+    from manabi_sentence_db.repack_compact import repack
+
+    v2, v3, v4, v5 = [tmp_path / v for v in ("v2", "v3", "v4", "v5")]
+    build_compact_database(_sample_archives(tmp_path), v2, fts_mode="zstd-postings")
+    with pytest.raises(DataError, match="compact-serving-v4"):
+        repack(v2, v5, phrases=True)
+    repack(v2, v3, workers=1)
+    repack(v3, v4, workers=1, refine=True)
+    assert repack(v4, v5, workers=1, phrases=True)["schema_version"] == "compact-serving-v5"
+    with pytest.raises(FileExistsError):
+        repack(v4, v5, phrases=True)
+    with CompactCorpusReader(v4) as old, CompactCorpusReader(v5, mmap_bytes=0) as new:
+        assert new.conn.execute("pragma user_version").fetchone()[0] == 105
+        for sid in range(old.summary["counts"]["sentences"]):
+            assert old.get_sentence(sid) == new.get_sentence(sid)
+        queries = ["パン", "パン en:bread", "新しい", "日本", "パン -メロンパン", "星雲"]
+        assert old.search_many(queries) == new.search_many(queries)
+        new.get_sentence(0)["work"]["license"].clear()
+        assert new.get_sentence(0) == old.get_sentence(0)
+
+
+def test_phrase_restarts_unicode_and_invalid_frames(phrase_codec):
+    from manabi_sentence_db.pack_phrases import codes
+    from manabi_sentence_db.phrase_codec import PhraseRows
+
+    codec = phrase_codec
+    model = codes({b"": 1, "東京".encode("utf-16le"): 120, b"\n\0": 2})
+    book = codec.load(model, True)
+    for n in (1, 7, 8, 9, 16, 31, 32):
+        rows = [f"東京𠮷😀 {i}\0" for i in range(n)]
+        data = codec.encode(book, "\n".join(rows).encode("utf-16le"))
+        restored = PhraseRows((codec.decode, codec.load(model)), data, n)
+        assert restored[-1] == rows[-1]
+        if n > 8:
+            assert restored.rows[0] is None
+        assert list(restored) == rows
+    with pytest.raises(ValueError):
+        codec.load(model[:-1])
+    with pytest.raises(ValueError):
+        codec.decode(book, b"\x08\0\0\0")
+    with pytest.raises(ValueError):
+        codec.encode(book, b"odd")
+    with pytest.raises(DataError):
+        PhraseRows((codec.decode, book), data[:-1], 32)
+
+
+def test_adaptive_gaps_across_chunks(phrase_codec):
+    import struct
+
+    from manabi_sentence_db.compact_database import (
+        _ChunkedPostingMembership,
+        _encode_varints,
+        _iter_posting_chunks,
+    )
+    from manabi_sentence_db.phrase_codec import PostingDecoder
+
+    codec = phrase_codec
+    book = codec.gap_load(struct.pack("<32H", *range(128, 4097, 128)) * 32)
+    rng = random.Random(708)
+    sids = [0]
+    for i in range(8555):
+        sids.append(sids[-1] + (1 << 25 if i % 500 == 0 else rng.randint(1, 20000)))
+    chunks = [sids[i : i + 4096] for i in range(0, len(sids), 4096)]
+    payloads = [b"\xa5" + codec.encode_gaps(book, _encode_varints(x)) for x in chunks]
+    header = struct.pack("<BH", 1, len(chunks)) + b"".join(
+        struct.pack("<II", x[0], 2 * len(data) + 1)
+        for x, data in zip(chunks, payloads, strict=True)
+    )
+    decoder = PostingDecoder(zstandard.ZstdDecompressor(), book)
+    blob = header + b"".join(payloads)
+    assert list(_iter_posting_chunks(blob, decoder)) == chunks
+    assert [
+        sid for chunk in _iter_posting_chunks(blob, decoder, stream=True) for sid in chunk
+    ] == sids
+    membership = _ChunkedPostingMembership(blob, decoder)
+    assert membership.last_sid() == sids[-1]
+    assert list(membership.matching(sids[::11])) == sids[::11]
+    assert decoder.gaps(payloads[0], 0, 5, True) == sids[:5]
+    with pytest.raises(ValueError):
+        codec.decode_gaps(book, payloads[0][1:-1], 0, 4096)
+    with pytest.raises(ValueError):
+        codec.gap_load(bytes(2048))
+
+
+def test_work_templates_only_replace_exact_matches():
+    from manabi_sentence_db.work_templates import _pack, _parts, restore
+
+    url = "https://example.org/123456789.pdf"
+    row = [
+        42,
+        11,
+        "w9:e0.2:123:123456789",
+        "example PDF (123456789)",
+        "123456789@build",
+        "",
+        1,
+        1,
+        url,
+        "出典：" + url,
+        "https://example.org/license",
+        url,
+        "",
+    ]
+    raw = canonical_json(row)
+    template, _, _ = _parts(raw, row)
+    templates = (template,)
+    ids = {template: b"0"}
+    packed = _pack(raw, templates, ids)
+    assert len(packed) < len(raw)
+    assert restore(packed, templates) == raw
+    row[-1] = "different"
+    changed = canonical_json(row)
+    assert _pack(changed, templates, ids) == changed

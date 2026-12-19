@@ -59,7 +59,7 @@ class DenseBlock:
 
     __slots__ = ("sources", "flags", "ordinals", "base", "works", "texts")
 
-    def __init__(self, raw: bytes) -> None:
+    def __init__(self, raw: bytes, texts=None) -> None:
         n, self.base = struct.unpack_from("<BQ", raw)
         self.sources = raw[9 : 9 + n]
         self.flags = raw[9 + n : 9 + 2 * n]
@@ -76,7 +76,7 @@ class DenseBlock:
         else:
             self.works = raw[pos + 1 : pos + 1 + n]
             pos += 1 + n
-        self.texts = raw[pos:].decode("utf-16le").split("\n")
+        self.texts = texts if texts is not None else raw[pos:].decode("utf-16le").split("\n")
         if len(self.texts) != n:
             raise DataError("Invalid compact text block length")
 

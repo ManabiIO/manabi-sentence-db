@@ -1,4 +1,4 @@
-"""Repack an immutable zstd-postings bundle by one generation (v2 to v3, v3 to v4)."""
+"""Repack an immutable zstd-postings bundle by one generation (v2 through v5)."""
 
 from __future__ import annotations
 
@@ -34,6 +34,7 @@ from .compact_database import (
     _unpack_text_block,
     verify_compact_database,
 )
+from .phrase_codec import PHRASE_VERSION
 from .serialization import DataError, canonical_json
 
 _BATCH = 512
@@ -195,10 +196,11 @@ def _copy_payloads(db, reader, workers):
 
 
 def _prepare_output(db, reader, version):
-    refined = version == REFINED_VERSION
+    refined = version in (REFINED_VERSION, PHRASE_VERSION)
+    user_version = {DENSE_VERSION: 103, REFINED_VERSION: 104, PHRASE_VERSION: 105}[version]
     db.executescript(f"""
         PRAGMA page_size=32768;
-        PRAGMA user_version={104 if refined else 103};
+        PRAGMA user_version={user_version};
         PRAGMA journal_mode=OFF;
         PRAGMA synchronous=OFF;
         CREATE TABLE meta(k TEXT PRIMARY KEY,v BLOB NOT NULL) WITHOUT ROWID;
@@ -265,8 +267,16 @@ def _write(db, reader, identity, workers, level):
 
 
 def repack(
-    source: Path, output: Path, *, workers: int = 2, level: int = 13, refine: bool = False
+    source: Path,
+    output: Path,
+    *,
+    workers: int = 2,
+    level: int = 13,
+    refine: bool = False,
+    phrases: bool = False,
 ) -> dict:
+    if refine and phrases:
+        raise DataError("Choose one conversion per invocation")
     if workers < 1 or not 1 <= level <= 19:
         raise DataError("Expected positive worker count and compression level 1–19")
     source = source.resolve(strict=True)
@@ -280,7 +290,14 @@ def repack(
             CompactCorpusReader(source) as reader,
             closing(sqlite3.connect(stage.as_uri(), uri=True)) as db,
         ):
-            if refine:
+            if phrases:
+                if reader.summary.get("schema_version") != REFINED_VERSION:
+                    raise DataError("Phrase conversion requires compact-serving-v4")
+                from .pack_phrases import write_phrases
+
+                _prepare_output(db, reader, PHRASE_VERSION)
+                write_phrases(db, reader, workers)
+            elif refine:
                 if reader.summary.get("schema_version") != DENSE_VERSION:
                     raise DataError("Refinement requires compact-serving-v3")
                 from .refine_compact import write_refined
@@ -305,6 +322,9 @@ def main():
     parser.add_argument("--level", type=int, default=13)
     parser.add_argument(
         "--refine", action="store_true", help="Convert v3 to v4 instead of v2 to v3"
+    )
+    parser.add_argument(
+        "--phrases", action="store_true", help="Convert v4 to v5 using the native codec"
     )
     args = parser.parse_args()
     print(json.dumps(repack(**vars(args)), indent=2))

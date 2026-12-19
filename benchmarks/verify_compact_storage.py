@@ -1,4 +1,4 @@
-"""Check every served record in a compact v3 or v4 repack against its v2 input."""
+"""Check every served record in a compact v3, v4 or v5 repack against its v2 input."""
 
 from __future__ import annotations
 
@@ -20,10 +20,13 @@ from manabi_sentence_db.compact_database import (
     SCHEMA_VERSION,
     TEXT_BLOCK_SIZE,
     CompactCorpusReader,
+    _iter_posting_chunks,
     _unpack_text_block,
 )
 from manabi_sentence_db.compact_terms import unpack_terms
+from manabi_sentence_db.phrase_codec import PHRASE_VERSION
 from manabi_sentence_db.serialization import DataError
+from manabi_sentence_db.work_templates import restore
 
 
 def _check_span(args):
@@ -97,18 +100,24 @@ def _check_span(args):
         return count, extra_count
 
 
-def _work_rows(rows, decoder):
+def _work_rows(rows, reader):
+    def expand(blob):
+        raw = reader._dctx_work.decompress(blob)
+        if reader._phrases and blob[0] >= 128:
+            return b"\n".join(restore(line, reader._templates) for line in raw.split(b"\n"))
+        return raw
+
     # Reconstruct the v2 groups of 64 from consecutive v4 groups of 32.
     it = iter(rows)
     for expected, (key, blob) in enumerate(it):
         if key != 2 * expected:
             raise DataError("Missing first half of work block")
-        first = decoder.decompress(blob)
+        first = expand(blob)
         second = next(it, None)
         if second is not None:
             if second[0] != key + 1 or first.count(b"\n") != REFINED_WORK_SIZE - 1:
                 raise DataError("Incorrect work block boundary")
-            first += b"\n" + decoder.decompress(second[1])
+            first += b"\n" + expand(second[1])
         yield expected, first
 
 
@@ -126,7 +135,7 @@ def _compare_tables(a, b):
         paired_works = b._refined and table == "work_blocks"
         candidate = b.conn.execute(statement)
         if paired_works:
-            candidate = _work_rows(candidate, b._dctx_work)
+            candidate = _work_rows(candidate, b)
         for left, right in zip(a.conn.execute(statement), candidate, strict=True):
             if decoder:
                 left = left[0], getattr(a, decoder).decompress(left[1])
@@ -134,6 +143,14 @@ def _compare_tables(a, b):
                     right = right[0], getattr(b, decoder).decompress(right[1])
                 if table == "term_blocks" and b._refined:
                     right = right[0], unpack_terms(*right)
+            if table == "hot_postings" and b._phrases and left[:2] == right[:2]:
+                original = _iter_posting_chunks(left[2], a._dctx_postings)
+                converted = _iter_posting_chunks(right[2], b._dctx_postings)
+                for old, new in zip(original, converted, strict=True):
+                    if old != new:
+                        raise DataError(f"Posting mismatch at {left[0]!r}")
+                rows += 1
+                continue
             if left != right:
                 raise DataError(f"Mismatch in {table} at {left[0]!r}")
             rows += 1
@@ -148,7 +165,7 @@ def verify(before, after, workers):
             expected["work_block_size"] = REFINED_WORK_SIZE
         if (
             a.summary["schema_version"] != SCHEMA_VERSION
-            or version not in (DENSE_VERSION, REFINED_VERSION)
+            or version not in (DENSE_VERSION, REFINED_VERSION, PHRASE_VERSION)
             or b.summary != expected
         ):
             raise DataError("Unexpected versions or corpus metadata")

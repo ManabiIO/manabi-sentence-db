@@ -6,6 +6,9 @@ source ordering, translations, context boundaries, licensing, ordinals, ranking
 and posting lists are preserved. The repacker requires no normalized archives
 and adds no runtime dependencies.
 
+The [v5 phrase and posting format](#v5-phrase-and-posting-compression) reduces this
+generation to 3.935 GB and requires a native extension.
+
 The optional [v4 refinement](#v4-refinement) uses the verified v3 file as input.
 
 ## Build and qualify a copy
@@ -248,3 +251,162 @@ Subsequent opens had medians of 0.916 → 0.924 ms over 100 iterations.
 Budget for the larger per-generation dictionary set and warm each process
 before routing traffic to it. The citation benchmarks still exclude the
 separate I+1 vocabulary search.
+
+## V5 phrase and posting compression
+
+The verified 61,196,048-sentence database occupies **3,934,879,744 bytes**
+(64.30 bytes per sentence). That is **40.38% below v2** and **11.32% below
+v4**. The remaining gap to half of v2 is 635,076,608 bytes. The file
+includes all dictionaries, indexes and licensing information. It needs a
+small platform-specific CPython extension. The database SHA-256 is
+`d1c55933c1db636b2fd2562650d6c35cb2617993b7ab104b918a7bca68986026`.
+
+| SQLite pages, decimal MB including indexes | v4 | v5 |
+| --- | ---: | ---: |
+| Text and primary work references | 2,320.60 | 2,094.56 |
+| Work records | 475.69 | 284.95 |
+| Frequent-term postings | 1,097.30 | 1,006.67 |
+| Rare-term blocks | 360.38 | 359.17 |
+| Additional occurrences | 131.30 | 131.30 |
+| Translations | 25.72 | 25.72 |
+| Metadata and dictionaries | 25.79 | 32.37 |
+
+### Building and using v5
+
+Use the same CPython version and architecture for building and running the
+extension. The build helper requires a C++17 compiler and Python headers.
+It creates a fresh directory under an existing parent. This example uses
+a shell-local module path so v2 through v4 remain usable without installing
+an extension. Run from the repository root. Choose a new output path for
+each conversion.
+
+```sh
+mkdir -p build
+native="$PWD/build/compact-v5"
+uv run --locked python -m manabi_sentence_db.build_phrase_codec "$native"
+export PYTHONPATH="$native${PYTHONPATH:+:$PYTHONPATH}"
+
+stem=data/research/serving-compact-20261216/manabi-contemporary-learner-k80-en
+base="$stem.compact.sqlite3"
+v4="$stem.v4.sqlite3"
+v5="$stem.v5.sqlite3"
+uv run --locked --with sentencepiece==0.2.3 python -m manabi_sentence_db.repack_compact "$v4" "$v5" --phrases --workers 6
+uv run --locked python benchmarks/verify_compact_storage.py "$base" "$v5" --workers 6
+uv run --locked python benchmarks/compact_storage.py --baseline "$base" --candidate "$v5" --rounds 100
+```
+
+SentencePiece runs only during large corpus builds. The serving process
+loads the native module from its Python environment. Build it on the
+target host or in a compatible build image. The v5 reader requests up to
+2,147,418,112 bytes of read-only SQLite memory mapping by default. SQLite
+may cap the mapping. Explicit `mmap_bytes=0` disables that request. When a
+server passes its own zero default, use `--mmap-mb 2048` for the measured
+configuration. Keep the old path for rollback. First warm a reader per
+worker process, then switch the serving path. Avoid opening a new connection
+on every request.
+
+### Experiments and layout
+
+* Character prediction was promising on size. A static order-three model
+  inspired by [16-bit Japanese text compression](https://doi.org/10.1109/DCC.1997.582134)
+  estimated 4.18 bits per UTF-16 code unit on a held-out set. V4 used 5.61
+  including metadata. An actual four-sentence rANS decoder took about 37
+  microseconds per group. A larger lookup table also missed the latency
+  goal. This model does not ship.
+* [OnPair](https://arxiv.org/abs/2508.02280) and
+  [OptFSST](https://arxiv.org/abs/2607.11271) prompted experiments with
+  short independently accessible strings. V5 learns a phrase vocabulary
+  with [SentencePiece](https://github.com/google/sentencepiece), counts
+  token frequencies, and assigns canonical Huffman codes. A minimum-cost
+  segmentation over the original UTF-16LE bytes chooses the codes. Literal
+  escapes preserve unknown characters, including surrogate pairs. Only
+  eight rows share a restart. The reader decodes one group at a time. A
+  14-bit first table with variable-size secondary tables and short inline
+  phrases reduced isolated eight-row decode time from about 10.2 to 3.9
+  microseconds. Header columns use a separate Zstandard dictionary.
+  The builder retained the v4 payload wherever it was smaller. Of
+  1,912,377 blocks, 1,341,446 used phrases.
+* Repeated WARP and KAKEN identifiers, URLs and attribution fields share
+  per-corpus templates. Wikipedia history and revision URLs can also be
+  reconstructed. Conversion requires byte-for-byte reconstruction of the
+  source JSON before substituting a row, then checks compressed block size.
+  Work records load on demand. Cached rows produce fresh response objects.
+* The [inverted index survey](https://arxiv.org/abs/1908.10598) and
+  [Duda's ANS paper](https://arxiv.org/abs/1311.2540) informed a gap
+  encoder. Each 4,096-ID chunk independently predicts a gap's highest set
+  bit from a moving average, then records its remaining bits. An 8,206-chunk
+  sample fell from 20,642,761 to 18,870,129 payload bytes. The converter
+  retains smaller legacy encodings. Unfiltered prefix searches read skip
+  entries on demand. Filtered scans can decode an initial 256 IDs and only
+  expand a whole chunk if needed.
+
+### Qualification
+
+The full comparison against v2 checked all sentences, ordinals, source
+and context flags, primary works, 32,929,601 extra occurrences, 14,101,196
+work records, 248,647 translation rows, 300,756 rare-term blocks and
+239,800 frequent-term postings. All matched. It also compared the 47
+source rows and 12 licenses. SQLite integrity passed. An additional 3,000
+random complete reads and 500 varied searches agreed with v4.
+
+### Query latency in milliseconds
+
+Each comparison ran 100 paired rounds with alternating order. The baseline
+used the archived reader from `6dee9de` for v2 or `4e3d725` for v4. The
+candidate used v5 with default memory mapping. The command above uses the
+current reader on both sides. To compare historical readers use
+`benchmark(..., baseline_reader=...)` with the corresponding revision in
+a separate Python package. A fresh reader has empty application caches.
+A repeated call uses the same reader immediately afterward. Times exclude
+connection setup. The OS page cache was uncontrolled. All responses matched.
+
+| Workload | Fresh p50, v2 → v5 | Fresh p95 | Repeat p50 | Repeat p95 |
+| --- | ---: | ---: | ---: | ---: |
+| japanese | 2.262 → 1.336 | 2.605 → 1.568 | 0.667 → 0.233 | 0.722 → 0.263 |
+| common_term | 3.595 → 1.206 | 4.117 → 1.486 | 1.970 → 0.228 | 2.305 → 0.262 |
+| source | 9.663 → 1.895 | 10.770 → 2.231 | 7.411 → 0.871 | 8.311 → 0.963 |
+| rare | 2.363 → 1.458 | 2.683 → 1.771 | 0.458 → 0.224 | 0.515 → 0.247 |
+| cold_term | 2.689 → 1.732 | 3.144 → 2.131 | 0.292 → 0.156 | 0.359 → 0.188 |
+| common_translation | 12.285 → 2.410 | 13.559 → 2.824 | 11.145 → 1.440 | 12.068 → 1.649 |
+| japanese_inflection | 3.136 → 1.751 | 3.736 → 2.133 | 0.750 → 0.328 | 0.878 → 0.382 |
+| english_phrase | 5.384 → 1.078 | 6.113 → 1.299 | 4.486 → 0.432 | 4.943 → 0.481 |
+| filtered | 17.474 → 6.837 | 18.856 → 7.652 | 13.795 → 5.175 | 14.918 → 5.661 |
+| paging | 9.972 → 5.326 | 12.076 → 6.086 | 2.809 → 1.461 | 3.321 → 1.607 |
+| multiple_terms | 5.394 → 2.474 | 5.894 → 3.004 | 3.594 → 1.202 | 3.904 → 1.350 |
+| exclusion | 1.987 → 1.151 | 2.297 → 1.419 | 0.731 → 0.294 | 0.798 → 0.331 |
+| mixed_language | 4.289 → 1.021 | 4.918 → 1.191 | 3.830 → 0.654 | 4.243 → 0.699 |
+| scattered_reads | 6.264 → 3.430 | 7.791 → 3.894 | 1.273 → 0.293 | 1.499 → 0.329 |
+| primary_citation_hydration | 1.092 → 0.751 | 1.222 → 0.983 | 0.186 → 0.124 | 0.212 → 0.135 |
+| scattered_100_citations | 7.706 → 4.272 | 8.895 → 5.093 | 1.031 → 0.250 | 1.230 → 0.284 |
+
+| Workload | Fresh p50, v4 → v5 | Fresh p95 | Repeat p50 | Repeat p95 |
+| --- | ---: | ---: | ---: | ---: |
+| japanese | 1.369 → 1.298 | 1.620 → 1.531 | 0.287 → 0.231 | 0.317 → 0.274 |
+| common_term | 1.433 → 1.150 | 1.695 → 1.374 | 0.551 → 0.228 | 0.610 → 0.250 |
+| source | 2.332 → 1.876 | 2.738 → 2.152 | 1.278 → 0.885 | 1.406 → 0.981 |
+| rare | 1.542 → 1.417 | 1.913 → 1.724 | 0.270 → 0.222 | 0.330 → 0.248 |
+| cold_term | 1.867 → 1.686 | 2.156 → 2.017 | 0.188 → 0.155 | 0.204 → 0.171 |
+| common_translation | 2.821 → 2.354 | 3.191 → 2.656 | 1.975 → 1.435 | 2.174 → 1.544 |
+| japanese_inflection | 1.703 → 1.714 | 2.064 → 2.147 | 0.359 → 0.324 | 0.413 → 0.387 |
+| english_phrase | 1.134 → 1.042 | 1.331 → 1.340 | 0.511 → 0.428 | 0.565 → 0.468 |
+| filtered | 7.306 → 6.892 | 8.147 → 7.520 | 5.573 → 5.152 | 6.412 → 5.589 |
+| paging | 6.687 → 5.236 | 7.639 → 6.091 | 2.685 → 1.459 | 2.987 → 1.626 |
+| multiple_terms | 3.915 → 2.415 | 4.373 → 2.776 | 2.606 → 1.194 | 2.782 → 1.276 |
+| exclusion | 1.170 → 1.129 | 1.364 → 1.297 | 0.321 → 0.293 | 0.342 → 0.335 |
+| mixed_language | 1.975 → 0.997 | 2.188 → 1.197 | 1.625 → 0.644 | 1.786 → 0.704 |
+| scattered_reads | 3.561 → 3.324 | 4.228 → 3.915 | 0.461 → 0.291 | 0.501 → 0.327 |
+| primary_citation_hydration | 0.746 → 0.730 | 0.899 → 0.852 | 0.145 → 0.123 | 0.157 → 0.135 |
+| scattered_100_citations | 4.592 → 4.180 | 5.242 → 4.943 | 0.465 → 0.248 | 0.506 → 0.276 |
+
+Compared with v4, fresh inflection searches rose by 0.011 ms at the
+median and 0.083 ms at p95. English phrase p95 rose by 0.009 ms. All
+repeated medians and p95s improved. In the separate random sample,
+frequent-term median fell from 0.932 to 0.750 ms. Rare-block leading
+terms went from 0.057 to 0.061 ms at the median and 0.592 to 0.536 ms
+at p95. A separate v4 and v5 first open and close took 10.66 and 17.57
+ms respectively. The subsequent 100 opens had medians of 0.911 and 0.980
+ms. A first open loads shared dictionaries and decode tables per process.
+
+These numbers describe this generation on one Apple Silicon host. As in
+the earlier comparisons, the last two rows measure SQLite citation fetches.
+They exclude the Django I+1 vocabulary index and HTTP request time.
