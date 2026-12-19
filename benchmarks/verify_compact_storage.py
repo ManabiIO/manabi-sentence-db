@@ -1,4 +1,4 @@
-"""Check every served record in a compact v3 repack against its v2 input."""
+"""Check every served record in a compact v3 or v4 repack against its v2 input."""
 
 from __future__ import annotations
 
@@ -10,6 +10,8 @@ from pathlib import Path
 from manabi_sentence_db.compact_codec import (
     DENSE_VERSION,
     OCCURRENCE_BLOCK_SIZE,
+    REFINED_VERSION,
+    REFINED_WORK_SIZE,
     DenseBlock,
     occurrence_pairs,
 )
@@ -20,6 +22,7 @@ from manabi_sentence_db.compact_database import (
     CompactCorpusReader,
     _unpack_text_block,
 )
+from manabi_sentence_db.compact_terms import unpack_terms
 from manabi_sentence_db.serialization import DataError
 
 
@@ -94,6 +97,21 @@ def _check_span(args):
         return count, extra_count
 
 
+def _work_rows(rows, decoder):
+    # Reconstruct the v2 groups of 64 from consecutive v4 groups of 32.
+    it = iter(rows)
+    for expected, (key, blob) in enumerate(it):
+        if key != 2 * expected:
+            raise DataError("Missing first half of work block")
+        first = decoder.decompress(blob)
+        second = next(it, None)
+        if second is not None:
+            if second[0] != key + 1 or first.count(b"\n") != REFINED_WORK_SIZE - 1:
+                raise DataError("Incorrect work block boundary")
+            first += b"\n" + decoder.decompress(second[1])
+        yield expected, first
+
+
 def _compare_tables(a, b):
     for table, key, decoder in (
         ("licenses", "license_num", None),
@@ -105,10 +123,17 @@ def _compare_tables(a, b):
     ):
         statement = f"SELECT * FROM {table} ORDER BY {key}"
         rows = 0
-        for left, right in zip(a.conn.execute(statement), b.conn.execute(statement), strict=True):
+        paired_works = b._refined and table == "work_blocks"
+        candidate = b.conn.execute(statement)
+        if paired_works:
+            candidate = _work_rows(candidate, b._dctx_work)
+        for left, right in zip(a.conn.execute(statement), candidate, strict=True):
             if decoder:
                 left = left[0], getattr(a, decoder).decompress(left[1])
-                right = right[0], getattr(b, decoder).decompress(right[1])
+                if not paired_works:
+                    right = right[0], getattr(b, decoder).decompress(right[1])
+                if table == "term_blocks" and b._refined:
+                    right = right[0], unpack_terms(*right)
             if left != right:
                 raise DataError(f"Mismatch in {table} at {left[0]!r}")
             rows += 1
@@ -117,8 +142,14 @@ def _compare_tables(a, b):
 
 def verify(before, after, workers):
     with CompactCorpusReader(before) as a, CompactCorpusReader(after) as b:
-        if a.summary["schema_version"] != SCHEMA_VERSION or b.summary != dict(
-            a.summary, schema_version=DENSE_VERSION
+        version = b.summary.get("schema_version")
+        expected = dict(a.summary, schema_version=version)
+        if b._refined:
+            expected["work_block_size"] = REFINED_WORK_SIZE
+        if (
+            a.summary["schema_version"] != SCHEMA_VERSION
+            or version not in (DENSE_VERSION, REFINED_VERSION)
+            or b.summary != expected
         ):
             raise DataError("Unexpected versions or corpus metadata")
         counts = a.summary["counts"]

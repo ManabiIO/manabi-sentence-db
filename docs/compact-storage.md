@@ -6,6 +6,8 @@ source ordering, translations, context boundaries, licensing, ordinals, ranking
 and posting lists are preserved. The repacker requires no normalized archives
 and adds no runtime dependencies.
 
+The optional [v4 refinement](#v4-refinement) uses the verified v3 file as input.
+
 ## Build and qualify a copy
 
 Use the project environment with Python 3.12 or later. Choose a fresh output
@@ -130,3 +132,119 @@ mix. They do not establish a latency guarantee under concurrent traffic.
 In a separate open-and-close check the first reader took 3.43 ms for v2
 and 5.48 ms for v3. Median times over the next 100 opens were 0.98 and
 0.99 ms. Reuse open readers and warm the new generation before a switch.
+
+## V4 refinement
+
+To build the next format, start with the verified v3 file above. Retain
+v2 for the exhaustive comparison. The two conversions are separate so
+existing v3 installations can skip the first one.
+
+```sh
+refined=data/research/serving-compact-20261216/manabi-contemporary-learner-k80-en.v4.sqlite3
+uv run --locked python benchmarks/compact_candidates.py "$candidate"
+uv run --locked python -m manabi_sentence_db.repack_compact "$candidate" "$refined" --refine --workers 8 --level 16
+uv run --locked python benchmarks/verify_compact_storage.py "$base" "$refined" --workers 6
+uv run --locked python benchmarks/compact_storage.py --baseline "$candidate" --candidate "$refined" --rounds 100
+```
+
+Upgrade the reader before selecting a v4 file. The reader still handles
+v2 and v3. No active path changes during refinement.
+
+### Layout experiments
+
+* [Zstandard's training guidance](https://github.com/facebook/zstd/blob/dev/lib/zdict.h)
+  recommends samples resembling the data being compressed. The screen
+  sampled 36,000 text blocks, trained separate dictionaries by source family
+  and held out 3,597 blocks. Their v3 frames totaled 4,641,665 bytes.
+  With a 384 KiB cap per family this fell to 4,587,978 bytes. With caps of
+  2 and 3 MiB the totals were 4,250,091 and 4,216,716. These sample figures
+  exclude dictionaries and selectors. The finished file includes both.
+  V4 selects the text family by the first sentence in each 32-sentence
+  block and the work family by the first row in each 32-work block.
+  A one-byte selector identifies the dictionary when reading. Work and
+  rare-term compression use level 15. The CLI level applies to text.
+* [Front coding](https://en.wikipedia.org/wiki/Incremental_encoding) stores
+  the common prefix length and the remaining bytes. V4 uses each block's
+  SQLite key as its reference. Prefixes may split UTF-8 sequences. The
+  reader compares encoded bytes and uses the length directory to retrieve
+  the posting. On 2,506 held-out blocks this used 2,789,425 compressed bytes,
+  down from 3,145,837. Using the previous word saved more but required
+  reconstructing a chain of earlier entries. Moving the blobs out of the
+  SQLite key index also limits spillover onto overflow pages.
+* The [partitioned Elias–Fano paper](https://doi.org/10.1145/2600428.2609615)
+  motivated a size screen for high-frequency postings. On 8,206 chunks
+  representing 16,666,764 IDs, v3 used 20,642,761 payload bytes. A model
+  using the best of fixed partitions of 128, 512 or the entire chunk
+  estimated 21,526,160 bytes. Allowing a bitmap or the v3 codec per chunk
+  lowered that to 20,205,953. The model omits new seek structures and does
+  not implement the paper's optimal partitioning algorithm. We kept the
+  existing format. The reader now filters sorted candidates one skip range
+  at a time and stops decoding unfiltered exact searches at the requested
+  prefix. These query changes benefit earlier formats too.
+
+### V4 qualification on 61,196,048 sentences
+
+The final SQLite file is **4,436,918,272 bytes** (72.50 bytes per sentence).
+It saves 301,072,384 bytes versus v3 (6.35%) and 2,162,688,000 bytes versus
+v2 (32.77%). The halfway target is another 1.14 GB away. The SHA-256 digest
+is `f1944c9f5d94844a996ef9a9ae4ce80130cfe2a8626075c303ab90dc6c109772`.
+
+| Component including SQLite indexes, decimal MB | v3 | v4 |
+| --- | ---: | ---: |
+| Text | 2,554.89 | 2,320.60 |
+| Work records | 483.03 | 475.69 |
+| Rare-term blocks | 436.40 | 360.38 |
+| Frequent-term postings | 1,098.06 | 1,097.30 |
+| Dictionaries and metadata | 8.45 | 25.79 |
+| Additional occurrences | 131.30 | 131.30 |
+| Translations | 25.72 | 25.72 |
+
+The initial v4 build took 5m 59s and occupied 4,416,634,880 bytes with
+64 works per block. Scattered reads slowed down. A 2,400-block comparison
+showed that halving the work block size cut median single-row decode time
+from 14.72 to 8.33 microseconds. The final build reused the unchanged text
+and term payloads and spent 20.28 MB more on smaller work blocks. The full
+audit compared this final file directly to v2, joining adjacent halves to
+check the original work payloads. All sentence data, extra citations,
+translations, licenses, sources, work records and posting lists matched.
+
+### V3 and v4 latency in milliseconds
+
+The baseline uses the untouched v3 reader from `8724eae` via the
+`baseline_reader` argument. The candidate uses the updated reader on v4.
+The benchmark ran 100 paired rounds using the same protocol as the v3
+qualification. Every result object matched. The CLI uses the updated reader
+on both sides, which isolates storage effects but gives v3 the new query
+optimizations too.
+
+| Workload | Fresh p50, v3 → v4 | Fresh p95 | Repeat p50 | Repeat p95 |
+| --- | ---: | ---: | ---: | ---: |
+| japanese | 1.890 → 1.466 | 2.136 → 1.752 | 0.675 → 0.302 | 0.747 → 0.339 |
+| common_term | 1.935 → 1.534 | 2.280 → 1.717 | 0.941 → 0.594 | 1.028 → 0.643 |
+| source | 2.714 → 2.497 | 3.053 → 2.762 | 1.482 → 1.339 | 1.574 → 1.478 |
+| rare | 1.894 → 1.658 | 2.129 → 1.900 | 0.446 → 0.287 | 0.505 → 0.319 |
+| cold_term | 2.131 → 2.047 | 2.430 → 2.290 | 0.243 → 0.195 | 0.274 → 0.216 |
+| common_translation | 12.338 → 3.041 | 13.133 → 3.360 | 11.402 → 2.089 | 11.923 → 2.273 |
+| japanese_inflection | 2.262 → 1.877 | 2.612 → 2.085 | 0.701 → 0.381 | 0.756 → 0.438 |
+| english_phrase | 1.284 → 1.225 | 1.449 → 1.397 | 0.565 → 0.528 | 0.621 → 0.581 |
+| filtered | 15.929 → 7.581 | 16.848 → 8.138 | 14.031 → 5.790 | 14.792 → 6.168 |
+| paging | 7.314 → 7.105 | 8.084 → 7.743 | 2.856 → 2.807 | 3.045 → 3.007 |
+| multiple_terms | 5.063 → 4.193 | 5.466 → 4.536 | 3.573 → 2.717 | 3.856 → 2.915 |
+| exclusion | 1.683 → 1.270 | 1.965 → 1.485 | 0.707 → 0.334 | 0.748 → 0.369 |
+| mixed_language | 2.126 → 2.085 | 2.355 → 2.252 | 1.696 → 1.684 | 1.846 → 1.796 |
+| scattered_reads | 4.311 → 3.791 | 4.825 → 4.254 | 0.478 → 0.473 | 0.568 → 0.514 |
+| primary_citation_hydration | 0.879 → 0.817 | 1.040 → 0.916 | 0.149 → 0.148 | 0.160 → 0.161 |
+| scattered_100_citations | 5.622 → 4.935 | 6.478 → 5.563 | 0.478 → 0.477 | 0.542 → 0.516 |
+
+All 16 fresh medians and p95s improved. The repeated 20-citation p95 was
+0.001 ms higher. An additional comparison matched 3,000 complete random
+sentence reads and 500 searches with varied sorting, limits and offsets.
+For 250 random hot terms, median latency was 1.100 → 0.972 ms. For 250
+random rare-block leading terms, the median rose from 0.052 to 0.059 ms
+and p95 fell from 0.503 to 0.499 ms. These are single-host measurements.
+
+First open and close took 5.35 → 11.04 ms in a separate check.
+Subsequent opens had medians of 0.916 → 0.924 ms over 100 iterations.
+Budget for the larger per-generation dictionary set and warm each process
+before routing traffic to it. The citation benchmarks still exclude the
+separate I+1 vocabulary search.

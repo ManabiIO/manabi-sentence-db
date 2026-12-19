@@ -32,17 +32,27 @@ import tempfile
 import threading
 import zipfile
 from array import array
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections import Counter, OrderedDict
 from contextlib import ExitStack, closing
 from datetime import datetime, timezone
+from itertools import accumulate, chain, islice
 from pathlib import Path
 from typing import Callable
 from urllib.parse import quote, urlencode
 
 import zstandard
 
-from .compact_codec import DENSE_VERSION, OCCURRENCE_BLOCK_SIZE, DenseBlock, occurrence_pairs
+from .compact_codec import (
+    DENSE_VERSION,
+    OCCURRENCE_BLOCK_SIZE,
+    REFINED_VERSION,
+    REFINED_WORK_SIZE,
+    BlockDecoder,
+    DenseBlock,
+    occurrence_pairs,
+)
+from .compact_terms import lookup_term
 from .serialization import DataError, canonical_json, sha256_file
 
 SCHEMA_VERSION = "compact-serving-v2"
@@ -410,22 +420,31 @@ def _encode_varints(nums) -> bytes:
 
 
 def _decode_varints(buf: bytes, limit: int | None = None) -> list[int]:
-    out: list[int] = []
-    acc = 0
-    val = 0
-    shift = 0
+    if limit is None and len(buf) > 128:
+        # Source and translation lists often consist of a multi-byte first
+        # ID followed by thousands of single-byte deltas.
+        first = 0
+        for i, byte in enumerate(buf[:5]):
+            first |= (byte & 127) << (7 * i)
+            if byte < 128:
+                rest = buf[i + 1 :]
+                if rest.isascii():
+                    return list(accumulate(rest, initial=first))
+                break
+    return list(islice(_iter_varints(buf), limit))
+
+
+def _iter_varints(buf: bytes):
+    """Yield posting IDs until the consumer has enough verified matches."""
+    acc = val = shift = 0
     for b in buf:
         val |= (b & 0x7F) << shift
         if b < 0x80:
             acc += val
-            out.append(acc)
-            if limit is not None and len(out) >= limit:
-                return out
-            val = 0
-            shift = 0
+            yield acc
+            val = shift = 0
         else:
             shift += 7
-    return out
 
 
 def _pack_posting_blob(sids, cctx: zstandard.ZstdCompressor) -> bytes:
@@ -515,6 +534,28 @@ class _ChunkedPostingMembership:
             self._cache[idx] = s
         return s
 
+    def matching(self, sids: list[int]):
+        """Intersect sorted IDs one skip range at a time, in input order."""
+        if not self._chunks or not sids:
+            return
+        if not self._is_chunked:
+            yield from filter(self._chunk_set(0).__contains__, sids)
+            return
+        start = bisect_left(sids, self._first_sids[0])
+        while start < len(sids):
+            idx = bisect_right(self._first_sids, sids[start]) - 1
+            end = (
+                bisect_left(sids, self._first_sids[idx + 1], start)
+                if idx + 1 < len(self._first_sids)
+                else len(sids)
+            )
+            group = self._chunk_set(idx)
+            if isinstance(group, range):
+                yield from sids[start:end]
+            else:
+                yield from filter(group.__contains__, sids[start:end])
+            start = end
+
     def __contains__(self, sid: int) -> bool:
         if not self._chunks:
             return False
@@ -531,14 +572,17 @@ def _iter_posting_chunks(
     dctx: zstandard.ZstdDecompressor,
     min_sid: int = 0,
     max_sid: int | None = None,
+    *,
+    stream: bool = False,
 ):
-    """Yield decoded docID lists chunk by chunk, skipping chunks outside [min_sid, max_sid]."""
+    """Skip disjoint chunks and optionally stream IDs for early stopping."""
     is_chunked, offsets = _parse_posting_index(blob)
     if not offsets:
         return
     if not is_chunked:
         _, off, length, _ = offsets[0]
-        yield _decode_varints(blob[off : off + length])
+        raw = blob[off : off + length]
+        yield _iter_varints(raw) if stream else _decode_varints(raw)
         return
     start_idx = 0
     if min_sid > 0:
@@ -551,17 +595,12 @@ def _iter_posting_chunks(
         raw = blob[off : off + length]
         if is_zst:
             raw = dctx.decompress(raw)
-        yield _decode_varints(raw)
+        yield _iter_varints(raw) if stream else _decode_varints(raw)
 
 
 def _decode_posting_prefix(blob: bytes, dctx: zstandard.ZstdDecompressor, limit: int) -> list[int]:
-    out: list[int] = []
-    for chunk in _iter_posting_chunks(blob, dctx):
-        need = limit - len(out)
-        out.extend(chunk[:need])
-        if len(out) >= limit:
-            break
-    return out
+    chunks = _iter_posting_chunks(blob, dctx, stream=True)
+    return list(islice(chain.from_iterable(chunks), limit))
 
 
 def _encode_work_row(work: dict, source_num: int, license_num: int) -> list:
@@ -1531,6 +1570,7 @@ class CompactCorpusReader:
         self._work_cache_cap = max(0, int(work_cache_blocks))
         self._text_lru: OrderedDict[int, _TextBlock] = OrderedDict()
         self._work_lru: OrderedDict[int, _WorkBlock] = OrderedDict()
+        self._cold_lru: OrderedDict[str, tuple[int, bytes]] = OrderedDict()
         resolved = self.path.resolve()
         file_key = _file_key(resolved)
         uri = f"file:{quote(str(resolved), safe='/:')}?mode=ro&immutable=1"
@@ -1543,14 +1583,20 @@ class CompactCorpusReader:
             if "summary_json" not in meta:
                 raise DataError(f"Compact database missing meta.summary_json: {self.path}")
             self.summary = json.loads(meta["summary_json"].decode("utf-8"))
-            self._dense = self.summary.get("schema_version") == DENSE_VERSION
+            self._refined = self.summary.get("schema_version") == REFINED_VERSION
+            self._work_block_size = REFINED_WORK_SIZE if self._refined else WORK_BLOCK_SIZE
+            self._dense = self._refined or self.summary.get("schema_version") == DENSE_VERSION
             self._flag_has_en_exact = meta.get("flag_has_en_exact") == b"1"
             dictionaries = _dictionaries(
                 self.conn, file_key if _file_key(resolved) == file_key else None
             )
-            self._dctx_text = zstandard.ZstdDecompressor(dict_data=dictionaries.get("zdict_text"))
+            if self._refined:
+                self._dctx_text = BlockDecoder(dictionaries, "zdict_text")
+                self._dctx_work = BlockDecoder(dictionaries, "zdict_work_blocks")
+            else:
+                self._dctx_text = zstandard.ZstdDecompressor(dict_data=dictionaries.get("zdict_text"))
+                self._dctx_work = zstandard.ZstdDecompressor(dict_data=dictionaries.get("zdict_work_blocks"))
             self._dctx_tr = zstandard.ZstdDecompressor(dict_data=dictionaries.get("zdict_tr"))
-            self._dctx_work = zstandard.ZstdDecompressor(dict_data=dictionaries.get("zdict_work_blocks"))
             self._dctx_terms = zstandard.ZstdDecompressor(dict_data=dictionaries.get("zdict_term_blocks"))
             self._dctx_plain = zstandard.ZstdDecompressor()
             self.source_id_by_num = {
@@ -1613,7 +1659,7 @@ class CompactCorpusReader:
         work_num: int,
         work_block_cache: dict[int, _WorkBlock] | None = None,
     ) -> dict:
-        block_id, offset = divmod(work_num, WORK_BLOCK_SIZE)
+        block_id, offset = divmod(work_num, self._work_block_size)
         lines = work_block_cache.get(block_id) if work_block_cache is not None else None
         if lines is None and self._work_cache_cap > 0:
             cached_lru = self._work_lru.get(block_id)
@@ -1779,6 +1825,10 @@ class CompactCorpusReader:
     def _lookup_posting(
         self, term: str, handles: ExitStack
     ) -> tuple[int, bytes | sqlite3.Blob] | None:
+        cached = self._cold_lru.get(term)
+        if cached is not None:
+            self._cold_lru.move_to_end(term)
+            return cached
         # A frequent term can have megabytes of postings. A v3 rowid lets
         # SQLite fetch just the skip directory and the chunks we visit.
         sql = (
@@ -1796,13 +1846,22 @@ class CompactCorpusReader:
                 )
             return df, payload
         blk = self.conn.execute(
-            "SELECT zblob FROM term_blocks WHERE first_term <= ? ORDER BY first_term DESC LIMIT 1",
+            "SELECT zblob, first_term FROM term_blocks WHERE first_term <= ? "
+            "ORDER BY first_term DESC LIMIT 1",
             (term,),
         ).fetchone()
         if blk is None:
             return None
         raw = self._dctx_terms.decompress(blk[0])
         key = term.encode("utf-8")
+        if self._refined:
+            result = lookup_term(blk[1], raw, key)
+            # Only retain actual cold hits, at most 128 IDs each.
+            if result is not None:
+                self._cold_lru[term] = result
+                if len(self._cold_lru) > 32:
+                    self._cold_lru.popitem(last=False)
+            return result
         pos = 0
         total = len(raw)
         while pos < total:
@@ -1977,16 +2036,21 @@ class CompactCorpusReader:
 
                 checked = 0
                 stop_scan = False
+                rest = testers[1:]
                 for chunk in _iter_posting_chunks(
-                    rarest_blob, self._dctx_plain, min_sid=min_sid, max_sid=max_sid
+                    rarest_blob, self._dctx_plain, min_sid=min_sid, max_sid=max_sid,
+                    stream=not testers,
                 ):
-                    for sid in chunk:
+                    # Filter whole ranges with the first secondary posting.
+                    # Remaining predicates still short-circuit per candidate.
+                    candidates = testers[0].matching(chunk) if testers else chunk
+                    for sid in candidates:
                         if sid < min_sid:
                             continue
                         if max_sid is not None and sid > max_sid:
                             stop_scan = True
                             break
-                        if testers and not all(sid in tester for tester in testers):
+                        if rest and not all(sid in tester for tester in rest):
                             continue
                         checked += 1
                         if need_text_check:
@@ -2195,10 +2259,11 @@ def verify_compact_database(
             ).fetchone()
             meta_schema = schema_row[0].decode("utf-8") if schema_row else None
             summary_schema = reader.summary.get("schema_version")
-            if meta_schema != summary_schema or meta_schema not in (SCHEMA_VERSION, DENSE_VERSION):
+            supported = (SCHEMA_VERSION, DENSE_VERSION, REFINED_VERSION)
+            if meta_schema != summary_schema or meta_schema not in supported:
                 raise DataError(
                     f"Unsupported schema_version: meta={meta_schema!r}, summary={summary_schema!r} "
-                    f"(expected {SCHEMA_VERSION!r} or {DENSE_VERSION!r})"
+                    f"(expected {SCHEMA_VERSION!r}, {DENSE_VERSION!r} or {REFINED_VERSION!r})"
                 )
 
             fts_mode = reader.summary.get("fts_mode")

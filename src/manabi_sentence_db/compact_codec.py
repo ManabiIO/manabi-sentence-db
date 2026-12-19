@@ -1,13 +1,35 @@
-"""Block codecs for the immutable compact-serving-v3 reader."""
+"""Block codecs for immutable compact-serving-v3 and v4 readers."""
 
 from __future__ import annotations
 
 import struct
 from itertools import groupby
 
+import zstandard
+
 from .serialization import DataError
 
 DENSE_VERSION = "compact-serving-v3"
+REFINED_VERSION = "compact-serving-v4"
+REFINED_WORK_SIZE = 32
+
+
+class BlockDecoder:
+    """A leading byte selects the source-family dictionary for a v4 block."""
+
+    def __init__(self, dictionaries, column: str) -> None:
+        self.decoders = {
+            int(key.removeprefix(column + ".")): zstandard.ZstdDecompressor(dict_data=value)
+            for key, value in dictionaries.items()
+            if key.startswith(column + ".")
+        }
+        self.decoders.setdefault(0, zstandard.ZstdDecompressor())
+
+    def decompress(self, payload: bytes) -> bytes:
+        decoder = self.decoders.get(payload[0])
+        if decoder is None:
+            raise DataError("Missing compact block dictionary")
+        return decoder.decompress(payload[1:])
 
 
 def _column(values: list[int]) -> bytes:

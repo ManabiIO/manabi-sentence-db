@@ -954,3 +954,130 @@ def test_dense_work_lines_and_contiguous_postings():
     assert start in check and end - 1 in check
     assert check._cache == {0: range(start, end)}
     assert end in check and end + 1 not in check and end + 2 in check
+
+
+def test_front_coded_terms_round_trip_and_misses():
+    import struct
+
+    from manabi_sentence_db.compact_terms import lookup_term, pack_terms, unpack_terms
+
+    # Prefixes can end mid-codepoint or extend to the whole reference word.
+    words = sorted(["天", "天上", "天上人", "天地", "天下", "太", "空", "𠮷野"])
+    raw = bytearray()
+    for n, word in enumerate(words, 1):
+        key = word.encode()
+        raw += struct.pack("<HII", len(key), n, n + 1) + key + b"\0" + bytes([1]) * n
+    packed = pack_terms(words[0], bytes(raw))
+    assert unpack_terms(words[0], packed) == raw
+    for n, word in enumerate(words, 1):
+        assert lookup_term(words[0], packed, word.encode()) == (n, b"\0" + b"\1" * n)
+    for missing in ("", "天気", "𠮷", "太陽", "空気"):
+        assert lookup_term(words[0], packed, missing.encode()) is None
+    with pytest.raises(DataError):
+        pack_terms("wrong", bytes(raw))
+    with pytest.raises(DataError):
+        unpack_terms(words[0], packed[:-1])
+
+
+def test_v4_refinement_preserves_search_and_works(tmp_path):
+    from manabi_sentence_db.repack_compact import repack
+
+    v2, v3, v4 = [tmp_path / v for v in ("v2", "v3", "v4")]
+    build_compact_database(_sample_archives(tmp_path), v2, fts_mode="zstd-postings")
+    with pytest.raises(DataError, match="compact-serving-v3"):
+        repack(v2, v4, refine=True)
+    assert not v4.exists()
+    repack(v2, v3, workers=1)
+    receipt = repack(v3, v4, workers=1, refine=True)
+    assert receipt["schema_version"] == "compact-serving-v4"
+    with CompactCorpusReader(v3) as old, CompactCorpusReader(v4) as new:
+        for sid in range(4):
+            assert old.get_sentence(sid) == new.get_sentence(sid)
+        queries = ["パン", "パン en:bread", "新しい", "日本", "パン -メロンパン", "星雲"]
+        assert old.search_many(queries) == new.search_many(queries)
+        assert new.search("パン")
+        assert new.conn.execute("PRAGMA user_version").fetchone()[0] == 104
+    with pytest.raises(FileExistsError):
+        repack(v3, v4, refine=True)
+
+
+def test_posting_intersection_matches_sorted_set_across_skip_boundaries():
+    from manabi_sentence_db.compact_database import (
+        POSTING_CHUNK_SIZE,
+        _ChunkedPostingMembership,
+        _decode_posting_prefix,
+        _decode_varints,
+        _encode_varints,
+        _pack_posting_blob,
+    )
+
+    rng = random.Random(290)
+    cctx = zstandard.ZstdCompressor()
+    start = 1 << 21
+    end = start + POSTING_CHUNK_SIZE
+    for selected in (
+        [4, 77, 511],
+        list(range(start, end + 1)) + [end + 2, end + 7],
+        sorted(rng.sample(range(5_000_000), 20_000)),
+    ):
+        blob = _pack_posting_blob(selected, cctx)
+        posting = _ChunkedPostingMembership(blob, zstandard.ZstdDecompressor())
+        sids = sorted(set(selected[::7]) | {0, start - 1, start, end, end + 1, 1 << 26})
+        assert list(posting.matching(sids)) == sorted(set(selected).intersection(sids))
+        assert list(posting.matching([])) == []
+        for size in (0, 1, POSTING_CHUNK_SIZE - 1, POSTING_CHUNK_SIZE + 1):
+            assert _decode_posting_prefix(blob, zstandard.ZstdDecompressor(), size) == selected[:size]
+        assert _decode_varints(_encode_varints(selected)) == selected
+        assert _decode_varints(_encode_varints(selected), limit=3) == selected[:3]
+    run = list(range(start, end, 3))
+    assert _decode_varints(_encode_varints(run)) == run
+
+
+def test_v4_dictionary_routing_meets_exact_block_payload():
+    from manabi_sentence_db.compact_codec import BlockDecoder, pack_block
+    from manabi_sentence_db.refine_compact import _Transcoder
+
+    rows = [(0, 0, i, f"{i}番目の文です。") for i in range(32)]
+    raw = pack_block(rows, [1] * 32)
+    dictionary = zstandard.train_dictionary(
+        4096, [raw + str(i).encode() for i in range(100)], k=64, d=8, steps=1, threads=1
+    )
+    encoder = _Transcoder("text_blocks", {0: 3}, None, {3: dictionary.as_bytes()}, 3)
+    key, payload = encoder.encode(99, raw)
+    assert key == 99 and payload[0] == 3
+    decoder = BlockDecoder({"zdict_text.3": dictionary}, "zdict_text")
+    assert decoder.decompress(payload) == raw
+    with pytest.raises(DataError):
+        decoder.decompress(b"\x07" + payload[1:])
+
+
+def test_refined_work_block_boundaries(tmp_path):
+    from manabi_sentence_db.repack_compact import repack
+
+    works, sentences, occurrences = [], [], []
+    for i in range(97):
+        url = f"https://example.org/doc/{i}"
+        text = f"資料の番号は{i}です。"
+        works.append({
+            "id": f"w{i}", "source_id": "tatoeba-ja", "native_id": str(i),
+            "language": "ja", "title": f"資料{i}", "url": url,
+            "license": {"id": "CC-BY-4.0", "url": "https://creativecommons.org/licenses/by/4.0/"},
+            "attribution": {"text": f"author {i}", "url": url},
+        })
+        sentences.append({
+            "id": f"s{i}", "language": "ja", "text": text,
+            "text_sha256": hashlib.sha256(text.encode()).hexdigest(),
+        })
+        occurrences.append({
+            "id": f"o{i}", "sentence_id": f"s{i}", "work_id": f"w{i}", "ordinal": 0,
+        })
+    archive = _make_normalized_zip(tmp_path / "works.zip", works, sentences, occurrences, [])
+    v2, v3, v4 = (tmp_path / name for name in ("v2", "v3", "v4"))
+    build_compact_database([archive], v2, fts_mode="zstd-postings")
+    repack(v2, v3, workers=1)
+    repack(v3, v4, workers=1, refine=True)
+    with CompactCorpusReader(v3) as before, CompactCorpusReader(v4) as after:
+        assert after.summary["work_block_size"] == 32
+        assert after.conn.execute("SELECT count(*) FROM work_blocks").fetchone()[0] == 4
+        for sid in range(97):
+            assert after.get_sentence(sid) == before.get_sentence(sid)

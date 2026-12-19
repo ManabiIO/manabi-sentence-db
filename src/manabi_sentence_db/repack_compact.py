@@ -1,4 +1,4 @@
-"""Losslessly transcode an immutable v2 zstd-postings bundle to v3."""
+"""Repack an immutable zstd-postings bundle by one generation (v2 to v3, v3 to v4)."""
 
 from __future__ import annotations
 
@@ -19,6 +19,8 @@ import zstandard
 from .compact_codec import (
     DENSE_VERSION,
     OCCURRENCE_BLOCK_SIZE,
+    REFINED_VERSION,
+    REFINED_WORK_SIZE,
     pack_block,
     pack_occurrences,
     pack_pairs,
@@ -192,6 +194,42 @@ def _copy_payloads(db, reader, workers):
                     db.executemany(insert, batch)
 
 
+def _prepare_output(db, reader, version):
+    refined = version == REFINED_VERSION
+    db.executescript(f"""
+        PRAGMA page_size=32768;
+        PRAGMA user_version={104 if refined else 103};
+        PRAGMA journal_mode=OFF;
+        PRAGMA synchronous=OFF;
+        CREATE TABLE meta(k TEXT PRIMARY KEY,v BLOB NOT NULL) WITHOUT ROWID;
+        CREATE TABLE text_blocks(block_id INTEGER PRIMARY KEY,zblob BLOB NOT NULL);
+        CREATE TABLE occurrence_blocks(block_id INTEGER PRIMARY KEY,zblob BLOB NOT NULL);
+        CREATE TABLE work_blocks(block_id INTEGER PRIMARY KEY,zblob BLOB NOT NULL);
+        CREATE TABLE translations(sid INTEGER PRIMARY KEY,zblob BLOB NOT NULL);
+        CREATE TABLE hot_postings(term TEXT UNIQUE NOT NULL,df INTEGER NOT NULL,blob BLOB NOT NULL);
+        CREATE TABLE term_blocks(first_term TEXT PRIMARY KEY,zblob BLOB NOT NULL)
+            {"" if refined else "WITHOUT ROWID"};
+    """)
+    db.execute("ATTACH DATABASE ? AS old", (reader.path.as_uri() + "?mode=ro&immutable=1",))
+    db.execute("CREATE TABLE licenses AS SELECT * FROM old.licenses")
+    db.execute("CREATE TABLE sources AS SELECT * FROM old.sources")
+    db.execute(
+        "INSERT INTO meta SELECT * FROM old.meta WHERE k NOT IN "
+        "('zdict_text', 'zdict_work_blocks', 'zdict_term_blocks')"
+    )
+    summary = dict(reader.summary, schema_version=version)
+    if refined:
+        summary["work_block_size"] = REFINED_WORK_SIZE
+    db.executemany(
+        "INSERT OR REPLACE INTO meta VALUES (?,?)",
+        [
+            ("schema_version", version.encode()),
+            ("summary_json", canonical_json(summary)),
+            ("flag_has_en_exact", b"1"),
+        ],
+    )
+
+
 def _write(db, reader, identity, workers, level):
     summary = reader.summary
     if (
@@ -203,32 +241,8 @@ def _write(db, reader, identity, workers, level):
     count = summary["counts"]["sentences"]
     blocks = (count + TEXT_BLOCK_SIZE - 1) // TEXT_BLOCK_SIZE
     dictionary = _dictionary(reader, blocks)
-    db.executescript("""
-        PRAGMA page_size=32768;
-        PRAGMA user_version=103;
-        PRAGMA journal_mode=OFF;
-        PRAGMA synchronous=OFF;
-        CREATE TABLE meta(k TEXT PRIMARY KEY,v BLOB NOT NULL) WITHOUT ROWID;
-        CREATE TABLE text_blocks(block_id INTEGER PRIMARY KEY,zblob BLOB NOT NULL);
-        CREATE TABLE occurrence_blocks(block_id INTEGER PRIMARY KEY,zblob BLOB NOT NULL);
-        CREATE TABLE work_blocks(block_id INTEGER PRIMARY KEY,zblob BLOB NOT NULL);
-        CREATE TABLE translations(sid INTEGER PRIMARY KEY,zblob BLOB NOT NULL);
-        CREATE TABLE hot_postings(term TEXT UNIQUE NOT NULL,df INTEGER NOT NULL,blob BLOB NOT NULL);
-        CREATE TABLE term_blocks(first_term TEXT PRIMARY KEY,zblob BLOB NOT NULL) WITHOUT ROWID;
-    """)
-    db.execute("ATTACH DATABASE ? AS old", (reader.path.as_uri() + "?mode=ro&immutable=1",))
-    db.execute("CREATE TABLE licenses AS SELECT * FROM old.licenses")
-    db.execute("CREATE TABLE sources AS SELECT * FROM old.sources")
-    db.execute("INSERT INTO meta SELECT * FROM old.meta")
-    db.executemany(
-        "INSERT OR REPLACE INTO meta VALUES (?,?)",
-        [
-            ("schema_version", DENSE_VERSION.encode()),
-            ("summary_json", canonical_json(dict(summary, schema_version=DENSE_VERSION))),
-            ("flag_has_en_exact", b"1"),
-            ("zdict_text", dictionary),
-        ],
-    )
+    _prepare_output(db, reader, DENSE_VERSION)
+    db.execute("INSERT INTO meta VALUES ('zdict_text',?)", (dictionary,))
     assert _BATCH * TEXT_BLOCK_SIZE % OCCURRENCE_BLOCK_SIZE == 0
     spans = ((b, min(blocks, b + _BATCH)) for b in range(0, blocks, _BATCH))
     args = reader.path, identity, dictionary, level
@@ -250,7 +264,9 @@ def _write(db, reader, identity, workers, level):
     db.commit()
 
 
-def repack(source: Path, output: Path, *, workers: int = 2, level: int = 13) -> dict:
+def repack(
+    source: Path, output: Path, *, workers: int = 2, level: int = 13, refine: bool = False
+) -> dict:
     if workers < 1 or not 1 <= level <= 19:
         raise DataError("Expected positive worker count and compression level 1–19")
     source = source.resolve(strict=True)
@@ -264,7 +280,15 @@ def repack(source: Path, output: Path, *, workers: int = 2, level: int = 13) -> 
             CompactCorpusReader(source) as reader,
             closing(sqlite3.connect(stage.as_uri(), uri=True)) as db,
         ):
-            _write(db, reader, identity, workers, level)
+            if refine:
+                if reader.summary.get("schema_version") != DENSE_VERSION:
+                    raise DataError("Refinement requires compact-serving-v3")
+                from .refine_compact import write_refined
+
+                _prepare_output(db, reader, REFINED_VERSION)
+                write_refined(db, reader, workers, level)
+            else:
+                _write(db, reader, identity, workers, level)
         if _identity(source) != identity:
             raise DataError("Input changed during repack")
         receipt = verify_compact_database(stage, sample_count=256)
@@ -279,6 +303,9 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--workers", type=int, default=2)
     parser.add_argument("--level", type=int, default=13)
+    parser.add_argument(
+        "--refine", action="store_true", help="Convert v3 to v4 instead of v2 to v3"
+    )
     args = parser.parse_args()
     print(json.dumps(repack(**vars(args)), indent=2))
 
