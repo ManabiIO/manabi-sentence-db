@@ -24,12 +24,14 @@ def load_models(conn, dictionaries):
             "SELECT k,v FROM meta WHERE k IN ('phrase_book','gap_model','work_templates','stream_model','stream_book')"
         )
     )
-    dictionaries["book"] = (codec.decode, codec.load(zstandard.decompress(models["phrase_book"])))
-    if "stream_book" in models:
-        dictionaries["stream_book"] = (
-            codec.decode,
-            codec.load(zstandard.decompress(models["stream_book"])),
-        )
+    # Decode the larger book first, releasing its input before constructing
+    # the fallback table. Only the native decoder tables need to survive.
+    for key, target in (("stream_book", "stream_book"), ("phrase_book", "book")):
+        if key == "stream_book" and key not in models:
+            continue
+        raw = zstandard.decompress(models.pop(key))
+        dictionaries[target] = (codec.decode, codec.load(raw))
+        del raw
     if "stream_model" in models:
         if not hasattr(codec, "unpack_header"):
             raise DataError("Rebuild the native codec for compact-serving-v6")

@@ -197,7 +197,7 @@ def _copy_payloads(db, reader, workers):
                     db.executemany(insert, batch)
 
 
-def _prepare_output(db, reader, version):
+def _prepare_output(db, reader, version, *, lean=False):
     refined = version in (REFINED_VERSION, PHRASE_VERSION, STREAM_VERSION, RESIDENT_VERSION)
     user_version = {
         DENSE_VERSION: 103,
@@ -223,10 +223,16 @@ def _prepare_output(db, reader, version):
     db.execute("ATTACH DATABASE ? AS old", (reader.path.as_uri() + "?mode=ro&immutable=1",))
     db.execute("CREATE TABLE licenses AS SELECT * FROM old.licenses")
     db.execute("CREATE TABLE sources AS SELECT * FROM old.sources")
-    db.execute(
-        "INSERT INTO meta SELECT * FROM old.meta WHERE k NOT IN "
-        "('zdict_text', 'zdict_work_blocks', 'zdict_term_blocks')"
-    )
+    if lean:
+        db.execute(
+            "INSERT INTO meta SELECT * FROM old.meta WHERE k NOT GLOB 'zdict_text.*' "
+            "AND k NOT GLOB 'zdict_work_blocks.*'"
+        )
+    else:
+        db.execute(
+            "INSERT INTO meta SELECT * FROM old.meta WHERE k NOT IN "
+            "('zdict_text', 'zdict_work_blocks', 'zdict_term_blocks')"
+        )
     summary = dict(reader.summary, schema_version=version)
     if refined:
         summary["work_block_size"] = REFINED_WORK_SIZE
@@ -284,8 +290,9 @@ def repack(
     phrases: bool = False,
     streams: bool = False,
     resident: bool = False,
+    lean: bool = False,
 ) -> dict:
-    if sum((refine, phrases, streams, resident)) > 1:
+    if sum((refine, phrases, streams, resident, lean)) > 1:
         raise DataError("Choose one conversion per invocation")
     if workers < 1 or not 1 <= level <= 19:
         raise DataError("Expected positive worker count and compression level 1–19")
@@ -297,10 +304,17 @@ def repack(
     with tempfile.TemporaryDirectory(dir=output.parent, prefix=".repack-") as directory:
         stage = Path(directory) / "candidate.sqlite3"
         with (
-            CompactCorpusReader(source, mmap_bytes=0 if resident else None) as reader,
+            CompactCorpusReader(source, preload_index=False) as reader,
             closing(sqlite3.connect(stage.as_uri(), uri=True)) as db,
         ):
-            if resident:
+            if lean:
+                if reader.summary.get("schema_version") != STREAM_VERSION:
+                    raise DataError("Lean conversion requires compact-serving-v6")
+                from .lean_compact import write_lean
+
+                _prepare_output(db, reader, STREAM_VERSION, lean=True)
+                write_lean(db, reader, workers, level)
+            elif resident:
                 if reader.summary.get("schema_version") != STREAM_VERSION:
                     raise DataError("Resident conversion requires compact-serving-v6")
                 _prepare_output(db, reader, RESIDENT_VERSION)
@@ -353,6 +367,9 @@ def main():
     )
     parser.add_argument(
         "--resident", action="store_true", help="Convert v6 to v7 with in-memory frequent postings"
+    )
+    parser.add_argument(
+        "--lean", action="store_true", help="Resize v6 dictionaries and keep search on disk"
     )
     args = parser.parse_args()
     print(json.dumps(repack(**vars(args)), indent=2))

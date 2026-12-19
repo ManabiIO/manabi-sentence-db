@@ -82,6 +82,7 @@ struct Book {
         if (encoder)
             tree.emplace_back();
         U base = 0, last = 0, escapes = 0;
+        size_t pool_bytes = 0;
         // The canonical order groups all codes of the same length together.
         // Size the secondary tables to the longest code under each prefix.
         for (size_t i = 0; i < n;) {
@@ -91,8 +92,20 @@ struct Book {
             if (bits > prefix)
                 table[base >> (maxbits - prefix)].size = maxbits - bits + 1;
             base += 1u << (maxbits - bits);
-            i += 2 + 2 * U(p[i + 1]);
+            U length = 2 * U(p[i + 1]);
+            check(length <= 254 && length <= n - i - 2);
+            if (length > 6)
+                pool_bytes += length;
+            i += 2 + length;
         }
+        // Allocate once. Growing these two arrays geometrically leaves
+        // several large transient allocations at reader startup.
+        size_t entries = table.size();
+        for (const auto &entry : table)
+            if (entry.size)
+                entries += 1u << (maxbits - prefix - (entry.size - 1));
+        table.reserve(entries);
+        strings.reserve(pool_bytes);
         base = 0;
         while (n) {
             check(n >= 2);

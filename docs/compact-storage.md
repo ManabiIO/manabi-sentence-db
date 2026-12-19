@@ -1,9 +1,119 @@
 # Compact sentence storage
 
-Choose [v7 with a resident search index](#v7-resident-search-index)
-for a **2.767 GB** database when the server can budget RAM and startup time.
-Choose [v6](#v6-storage-and-qualification) at **3.687 GB** for immediate
-search. Both hold the full 61.2 million sentences.
+Use [lean v6](#lean-v6) for a **3.671 GB** SQLite file with all 61,196,048
+sentences and immediate, disk-backed search. The measured single-reader
+process peaked at **80.7 MB**. Keep memory mapping off (the default).
+The [v7 experiment](#v7-resident-search-index) trades disk space for over
+a gigabyte of RAM per search process. Avoid it on memory-constrained hosts.
+
+## Lean v6
+
+The verified file occupies **3,671,130,112 bytes**. It saves 44.37% against
+the 6,599,606,272-byte original and remains 371,326,976 bytes above half
+size. The search index stays inside SQLite. There is no sidecar, startup
+scan or per-process copy of the index. SHA-256 is
+`ffad85fc55e43454b2c5d89677b5e6eb6aad143299be364157f1941293e073d1`.
+
+V6 inherited dictionaries trained before phrase coding replaced most
+text blocks. In one case only 351 blocks still used a 3 MiB dictionary.
+The lean repack retrains smaller dictionaries for infrequently used
+groups and checks every rewritten block by decoding it. Total Zstandard
+dictionary bytes fell from 31,414,801 to 9,922,279. The format stays v6.
+The current reader preallocates native decode tables, requests a 1 MiB
+SQLite page cache per v6 connection, and limits each secondary term
+to one expanded skip chunk. Query and batch scratch caches retain at
+most 512 text and 512 work blocks. The per-reader LRU holds up to 512
+text and 128 work blocks. Explicit positive mapping sizes remain supported.
+
+### Reproduce
+
+Start from the [v6 build](#v6-storage-and-qualification), choose an unused
+native module directory and output path, and run each memory benchmark
+in its own process. Use the updated native module for the startup savings.
+
+```sh
+mkdir -p build
+native="$PWD/build/compact-lean"
+uv run --locked python -m manabi_sentence_db.build_phrase_codec "$native"
+export PYTHONPATH="$native${PYTHONPATH:+:$PYTHONPATH}"
+stem=data/research/serving-compact-20261216/manabi-contemporary-learner-k80-en
+lean="$stem.v6-lean.sqlite3"
+uv run --locked python -m manabi_sentence_db.repack_compact "$stem.v6.sqlite3" "$lean" --lean --workers 6 --level 14
+uv run --locked python benchmarks/compact_memory.py "$lean"
+uv run --locked python benchmarks/compact_memory.py "$lean" --readers 8
+uv run --locked python benchmarks/compact_storage.py --baseline "$stem.compact.sqlite3" --candidate "$lean" --rounds 100
+```
+
+### Measurements
+
+Peak RSS includes Python and imported libraries, in decimal MB. Each
+reader ran 13 searches and 7,100 random primary citation lookups on the
+same Mac. The eight threads shared one process and the decoding models.
+These are observed peaks. Longer queries, large responses, additional
+processes and overlapping deployments can use more memory. The OS can
+also cache database pages outside process RSS.
+
+| Readers | Before open | After open | After searches | Overall peak | Slowest open |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 29.2 | 73.1 | 78.4 | 80.7 | 39.3 ms |
+| 8 | 29.4 | 89.4 | 129.2 | 141.4 | 55.6 ms |
+
+SQLite integrity and 256 sample checks passed. All 1,912,377 text
+blocks and 440,663 work blocks matched the audited v6 file, comparing
+the decompressed contents of dictionary-coded records. Every search
+posting, rare term block, occurrence, translation, license and source
+record matched byte for byte. Another 3,000 random sentence reads and
+500 varied searches returned identical results.
+
+### Query latency
+
+The tables show milliseconds over 100 paired rounds against archived
+readers. Fresh means the connection has empty reader caches. Repeat is
+the second use of that reader. Both exclude construction time. The OS
+file cache was uncontrolled. Every median and p95 improved against v2.
+Compared with the earlier mapped v6 reader, the largest increase in fresh
+median was 0.189 ms for paging. The citation workloads cover SQLite reads
+only, as detailed in [I+1 scope](#i1-scope).
+
+| Workload | Fresh p50, v2 (`6dee9de`) → lean v6 | Fresh p95 | Repeat p50 | Repeat p95 |
+| --- | ---: | ---: | ---: | ---: |
+| japanese | 2.502 → 1.511 | 2.724 → 1.862 | 0.722 → 0.299 | 0.826 → 0.368 |
+| common_term | 3.923 → 1.350 | 4.307 → 1.603 | 2.223 → 0.251 | 2.561 → 0.308 |
+| source | 10.313 → 2.142 | 11.980 → 2.603 | 7.892 → 0.942 | 8.422 → 1.112 |
+| rare | 2.603 → 1.719 | 2.972 → 1.971 | 0.507 → 0.313 | 0.586 → 0.419 |
+| cold_term | 2.921 → 2.029 | 3.245 → 2.584 | 0.330 → 0.177 | 0.412 → 0.198 |
+| common_translation | 13.241 → 2.670 | 13.841 → 2.961 | 11.839 → 1.608 | 12.374 → 1.812 |
+| japanese_inflection | 3.471 → 1.947 | 3.917 → 2.263 | 0.821 → 0.410 | 0.982 → 0.528 |
+| english_phrase | 5.809 → 1.281 | 6.597 → 1.486 | 4.810 → 0.492 | 5.246 → 0.544 |
+| filtered | 18.567 → 7.325 | 20.241 → 7.910 | 14.507 → 5.339 | 15.866 → 5.690 |
+| paging | 10.702 → 5.964 | 13.178 → 6.739 | 3.011 → 1.696 | 3.263 → 1.904 |
+| multiple_terms | 5.812 → 2.780 | 6.268 → 3.128 | 3.823 → 1.325 | 4.092 → 1.530 |
+| exclusion | 2.191 → 1.326 | 2.469 → 1.568 | 0.781 → 0.325 | 0.913 → 0.387 |
+| mixed_language | 4.591 → 1.061 | 5.010 → 1.245 | 4.061 → 0.666 | 4.381 → 0.752 |
+| scattered_reads | 6.774 → 3.747 | 7.933 → 4.391 | 1.408 → 0.329 | 1.646 → 0.371 |
+| primary_citation_hydration | 1.191 → 0.844 | 1.355 → 1.050 | 0.197 → 0.170 | 0.236 → 0.217 |
+| scattered_100_citations | 8.453 → 4.841 | 9.525 → 5.561 | 1.148 → 0.272 | 1.361 → 0.307 |
+
+| Workload | Fresh p50, v6 (`2a42d60`) → lean v6 | Fresh p95 | Repeat p50 | Repeat p95 |
+| --- | ---: | ---: | ---: | ---: |
+| japanese | 1.424 → 1.466 | 1.662 → 1.728 | 0.251 → 0.300 | 0.290 → 0.338 |
+| common_term | 1.306 → 1.294 | 1.662 → 1.592 | 0.248 → 0.251 | 0.321 → 0.292 |
+| source | 2.036 → 2.085 | 2.372 → 2.371 | 0.905 → 0.933 | 1.078 → 1.091 |
+| rare | 1.531 → 1.659 | 1.831 → 1.983 | 0.242 → 0.305 | 0.294 → 0.387 |
+| cold_term | 1.852 → 1.970 | 2.209 → 2.362 | 0.169 → 0.174 | 0.194 → 0.198 |
+| common_translation | 2.658 → 2.602 | 3.093 → 2.977 | 1.541 → 1.611 | 1.710 → 1.847 |
+| japanese_inflection | 1.952 → 1.941 | 2.242 → 2.367 | 0.364 → 0.417 | 0.433 → 0.508 |
+| english_phrase | 1.219 → 1.257 | 1.396 → 1.469 | 0.464 → 0.497 | 0.552 → 0.602 |
+| filtered | 7.533 → 7.330 | 8.442 → 7.934 | 5.491 → 5.411 | 5.869 → 5.799 |
+| paging | 5.788 → 5.977 | 6.365 → 6.751 | 1.572 → 1.665 | 1.773 → 1.887 |
+| multiple_terms | 2.689 → 2.682 | 3.057 → 3.123 | 1.249 → 1.283 | 1.439 → 1.440 |
+| exclusion | 1.320 → 1.317 | 1.481 → 1.616 | 0.323 → 0.331 | 0.366 → 0.359 |
+| mixed_language | 1.107 → 1.014 | 1.296 → 1.204 | 0.652 → 0.636 | 0.715 → 0.763 |
+| scattered_reads | 3.692 → 3.605 | 4.141 → 4.036 | 0.288 → 0.326 | 0.307 → 0.398 |
+| primary_citation_hydration | 0.820 → 0.799 | 0.984 → 0.910 | 0.133 → 0.165 | 0.146 → 0.209 |
+| scattered_100_citations | 4.665 → 4.703 | 5.455 → 5.287 | 0.266 → 0.267 | 0.307 → 0.292 |
+
+## Earlier formats
 
 The v3 repacker takes one immutable `compact-serving-v2` SQLite file built with
 `zstd-postings`. It creates a new file alongside the original. Sentence IDs,
@@ -302,11 +412,9 @@ uv run --locked python benchmarks/compact_storage.py --baseline "$base" --candid
 
 SentencePiece runs only during large corpus builds. The serving process
 loads the native module from its Python environment. Build it on the
-target host or in a compatible build image. The v5 reader requests up to
-2,147,418,112 bytes of read-only SQLite memory mapping by default. SQLite
-may cap the mapping. Explicit `mmap_bytes=0` disables that request. When a
-server passes its own zero default, use `--mmap-mb 2048` for the measured
-configuration. Keep the old path for rollback. First warm a reader per
+target host or in a compatible build image. The historical v5 reader
+requested up to 2,147,418,112 bytes of read-only SQLite memory mapping.
+The current reader defaults to zero. Keep the old path for rollback. First warm a reader per
 worker process, then switch the serving path. Avoid opening a new connection
 on every request.
 
@@ -481,9 +589,8 @@ uv run --locked python benchmarks/compact_storage.py --baseline "$stem.compact.s
 The measured build reused the trained vocabulary and intermediate
 statistics from the experiments. The NumPy pair trainer reproduced the
 experimental codebook byte for byte on that vocabulary. Retraining can
-change the file digest. The reader uses the same mapping policy as v5.
-For the standalone server set `--mmap-mb 2048`. Warm a reader per process
-before switching traffic.
+change the file digest. The historical measurements below used the same
+mapping policy as v5. Keep `--mmap-mb 0` for the current low-memory setup.
 
 ### Results
 

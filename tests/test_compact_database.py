@@ -1024,6 +1024,10 @@ def test_posting_intersection_matches_sorted_set_across_skip_boundaries():
         posting = _ChunkedPostingMembership(blob, zstandard.ZstdDecompressor())
         sids = sorted(set(selected[::7]) | {0, start - 1, start, end, end + 1, 1 << 26})
         assert list(posting.matching(sids)) == sorted(set(selected).intersection(sids))
+        assert len(posting._cache) <= 1
+        for sid in reversed(selected[::901]):
+            assert sid in posting
+            assert len(posting._cache) == 1
         assert list(posting.matching([])) == []
         for size in (0, 1, POSTING_CHUNK_SIZE - 1, POSTING_CHUNK_SIZE + 1):
             assert _decode_posting_prefix(blob, zstandard.ZstdDecompressor(), size) == selected[:size]
@@ -1300,7 +1304,40 @@ def test_page_packing_preserves_every_record():
     assert sorted(_packed_rows(rows)) == sorted(rows)
 
 
-def test_resident_script_runs_chunk_boundaries_and_integrity(tmp_path, phrase_codec):
+def test_lean_rewrites_routed_dictionary_and_preserves_phrase_records():
+    from contextlib import closing
+    from types import SimpleNamespace
+
+    from manabi_sentence_db.compact_codec import BlockDecoder
+    from manabi_sentence_db.lean_compact import _rewrite
+
+    rng = random.Random(49)
+    rows = [b"repeated text " * 50 + rng.randbytes(900) for _ in range(900)]
+    book = zstandard.ZstdCompressionDict(rng.randbytes(256 * 1024))
+    encoder = zstandard.ZstdCompressor(dict_data=book)
+    with closing(sqlite3.connect(":memory:")) as source, closing(sqlite3.connect(":memory:")) as db:
+        for conn in (source, db):
+            conn.execute("CREATE TABLE text_blocks(block_id INTEGER PRIMARY KEY,zblob BLOB)")
+        db.execute("CREATE TABLE meta(k TEXT PRIMARY KEY,v BLOB)")
+        source.executemany(
+            "INSERT INTO text_blocks VALUES (?,?)",
+            ((i, b"\x03" + encoder.compress(row)) for i, row in enumerate(rows)),
+        )
+        source.execute("INSERT INTO text_blocks VALUES (900, X'FE00')")
+        reader = SimpleNamespace(conn=source, _models={"zdict_text.3": book, "zdict_text.4": book})
+        _rewrite(db, reader, "text_blocks", "zdict_text", 2, 3)
+        models = dict(db.execute("SELECT * FROM meta"))
+        assert list(models) == ["zdict_text.3"]
+        assert len(models["zdict_text.3"]) <= 128 * 1024
+        decoder = BlockDecoder(
+            {"zdict_text.3": zstandard.ZstdCompressionDict(models["zdict_text.3"])}, "zdict_text"
+        )
+        result = list(db.execute("SELECT zblob FROM text_blocks ORDER BY block_id"))
+        assert result[-1] == (b"\xfe\x00",)
+        assert [decoder.decompress(blob) for (blob,) in result[:-1]] == rows
+
+
+def test_resident_script_runs_chunk_boundaries_and_integrity(tmp_path, phrase_codec, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
 
     from manabi_sentence_db.compact_database import _iter_posting_chunks
@@ -1343,6 +1380,23 @@ def test_resident_script_runs_chunk_boundaries_and_integrity(tmp_path, phrase_co
         (v6, v7, {"resident": True}),
     ):
         repack(previous, current, workers=2, **options)
+    lean = tmp_path / "lean"
+    repack(v6, lean, workers=2, lean=True)
+    with CompactCorpusReader(v6) as old, CompactCorpusReader(lean) as disk:
+        assert disk.conn.execute("PRAGMA mmap_size").fetchone() in (None, (0,))
+        assert disk.conn.execute("PRAGMA cache_size").fetchone() == (-1024,)
+        assert disk.search_with_meta("図書館 東京") == old.search_with_meta("図書館 東京")
+        assert disk.get_sentence(4100) == old.get_sentence(4100)
+        assert disk._hot is None
+        assert disk.conn.execute(
+            "SELECT length(blob) FROM hot_postings WHERE term='図書館'"
+        ).fetchone()[0] > 0
+        with monkeypatch.context() as patch:
+            patch.setattr("manabi_sentence_db.compact_database._QUERY_BLOCK_LIMIT", 2)
+            scratch = {}
+            expected = old.search_with_meta("図書館 -写真", offset=100)
+            assert disk.search_with_meta("図書館 -写真", offset=100, _block_cache=scratch) == expected
+            assert 0 < len(scratch) <= 2
     with CompactCorpusReader(v6) as old, CompactCorpusReader(v7, preload_index=False) as new:
         assert new.conn.execute("PRAGMA user_version").fetchone()[0] == 107
         assert new.get_sentence(4100) == old.get_sentence(4100)

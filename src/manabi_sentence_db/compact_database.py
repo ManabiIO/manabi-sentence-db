@@ -513,13 +513,18 @@ class _ChunkedPostingMembership:
                 _, off, length, is_zst = self._chunks[last_idx]
                 raw = self._blob[off : off + length]
                 sids = _posting_ids(raw, is_zst, self._dctx, self._first_sids[last_idx])
-                self._cache[last_idx] = set(sids)
+                if not last_idx:
+                    self._cache[0] = set(sids)
                 self._last_sid_val = sids[-1] if sids else -1
         return self._last_sid_val
 
     def _chunk_set(self, idx: int) -> set[int] | range:
         s = self._cache.get(idx)
         if s is None:
+            # Intersections walk ascending SIDs. Retaining every expanded
+            # 4096-ID set makes sparse intersections cost the size of the
+            # entire filter. Random membership can just revisit a chunk.
+            self._cache.clear()
             # A full chunk of distinct sorted IDs spanning exactly its count
             # must be contiguous. Avoid expanding dense source filters.
             first = self._first_sids[idx]
@@ -1468,6 +1473,9 @@ _WorkBlock = list[str] | _WorkLines | PhraseWorks
 _TextBlock = list[tuple[int, int, int, str]] | DenseBlock
 
 
+_QUERY_BLOCK_LIMIT = 512
+
+
 def _rerank_sids(
     reader: CompactCorpusReader,
     matched_sids: list[int],
@@ -1569,13 +1577,18 @@ def _dictionaries(conn, key, phrases):
     with _dictionary_lock:
         if key is not None and key == _last_generation:
             return _last_dictionaries
-        dictionaries = {
-            name: zstandard.ZstdCompressionDict(raw)
-            for name, raw in conn.execute("SELECT k, v FROM meta WHERE k GLOB 'zdict_*'")
-            if raw
-        }
+        dictionaries = {}
         if phrases:
             load_models(conn, dictionaries)
+        # Free temporary codebook buffers before reading the dictionaries.
+        # Read large values singly so SQLite does not stage the next BLOB
+        # while Python and Zstandard both hold the current one.
+        for (name,) in conn.execute(
+            "SELECT k FROM meta WHERE k GLOB 'zdict_*' AND length(v)>0 ORDER BY length(v) DESC"
+        ):
+            dictionaries[name] = zstandard.ZstdCompressionDict(
+                conn.execute("SELECT v FROM meta WHERE k=?", (name,)).fetchone()[0]
+            )
         if key is not None:
             _last_generation, _last_dictionaries = key, dictionaries
         return dictionaries
@@ -1588,10 +1601,10 @@ class CompactCorpusReader:
         self,
         path: Path,
         *,
-        mmap_bytes: int | None = None,
+        mmap_bytes: int | None = 0,
         preload_index: bool = True,
         text_cache_blocks: int = 512,
-        work_cache_blocks: int = 256,
+        work_cache_blocks: int = 128,
     ) -> None:
         self.path = Path(path)
         self._text_cache_cap = max(0, int(text_cache_blocks))
@@ -1605,6 +1618,7 @@ class CompactCorpusReader:
         self.conn = sqlite3.connect(uri, uri=True)
         try:
             self.conn.execute("PRAGMA query_only = ON")
+            self.conn.execute("PRAGMA mmap_size = 0")
             # Scan the short list of keys. Searching this WITHOUT ROWID tree
             # by key can pull large dictionary overflow pages into each open.
             meta = dict(self.conn.execute(
@@ -1616,6 +1630,8 @@ class CompactCorpusReader:
             self.summary = json.loads(meta["summary_json"].decode("utf-8"))
             self._resident = self.summary.get("schema_version") == RESIDENT_VERSION
             self._streams = self._resident or self.summary.get("schema_version") == STREAM_VERSION
+            if self._streams:
+                self.conn.execute("PRAGMA cache_size = -1024")
             self._phrases = self._streams or self.summary.get("schema_version") == PHRASE_VERSION
             self._refined = self._phrases or self.summary.get("schema_version") == REFINED_VERSION
             self._work_block_size = REFINED_WORK_SIZE if self._refined else WORK_BLOCK_SIZE
@@ -1627,10 +1643,7 @@ class CompactCorpusReader:
             self._hot = None
             if self._resident and preload_index:
                 self._load_index()
-            # Enable mapping after the sequential v7 scan to keep its peak
-            # working set independent of the size of the text table.
-            if self._phrases and mmap_bytes is None:
-                mmap_bytes = 2147418112
+            # Enable optional mappings only after any sequential index scan.
             if mmap_bytes is not None and mmap_bytes > 0:
                 self.conn.execute(f"PRAGMA mmap_size = {int(mmap_bytes)}")
             if self._refined:
@@ -1686,6 +1699,10 @@ class CompactCorpusReader:
             cached = block_cache.get(block_id)
             if cached is not None:
                 return cached
+            # Keep scratch space bounded even on long scans of rejected
+            # candidates. The LRU still holds recently visited blocks.
+            if len(block_cache) >= _QUERY_BLOCK_LIMIT:
+                block_cache.clear()
         if self._text_cache_cap > 0:
             cached_lru = self._text_lru.get(block_id)
             if cached_lru is not None:
@@ -1718,6 +1735,8 @@ class CompactCorpusReader:
     ) -> dict:
         block_id, offset = divmod(work_num, self._work_block_size)
         lines = work_block_cache.get(block_id) if work_block_cache is not None else None
+        if lines is None and work_block_cache is not None and len(work_block_cache) >= _QUERY_BLOCK_LIMIT:
+            work_block_cache.clear()
         if lines is None and self._work_cache_cap > 0:
             cached_lru = self._work_lru.get(block_id)
             if cached_lru is not None:
