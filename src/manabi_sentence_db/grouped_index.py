@@ -9,6 +9,7 @@ from .phrase_codec import store_group
 from .serialization import DataError
 
 GROUPED_VERSION = "compact-serving-v8"
+LOCAL_VERSION = "compact-serving-v9"
 _HEADER = struct.Struct("<BBII")
 _PREFIX = 1 << 21
 FENCE_STRIDE = 16
@@ -187,8 +188,9 @@ def _groups(reader, blob, base, begin, end):
     decoder = reader._dctx_text
     groups = range(begin // 8, (end + 7) // 8)
     if blob[0] == 254:
-        decode, book = decoder.stream_book
-        data = blob[2 + blob[1] :]
+        decode, book = decoder.stream_books[blob[2]]
+        start = 2 + blob[1] if blob[1] else 5 + int.from_bytes(blob[3:5], "little")
+        data = blob[start:]
         for i in groups:
             yield i, decode(book, data, i), None
     elif blob[0] == 255:

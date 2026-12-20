@@ -53,7 +53,14 @@ from .compact_codec import (
     occurrence_pairs,
 )
 from .compact_terms import lookup_term
-from .grouped_index import GROUPED_VERSION, intersect, matching_ids, rare_block, require_codec
+from .grouped_index import (
+    GROUPED_VERSION,
+    LOCAL_VERSION,
+    intersect,
+    matching_ids,
+    rare_block,
+    require_codec,
+)
 from .phrase_codec import PHRASE_VERSION, PhraseDecoder, PhraseWorks, PostingDecoder, load_models
 from .resident_index import RESIDENT_VERSION, shared
 from .serialization import DataError, canonical_json, sha256_file
@@ -1661,7 +1668,7 @@ class CompactCorpusReader:
                 raise DataError(f"Compact database missing meta.summary_json: {self.path}")
             self.summary = json.loads(meta["summary_json"].decode("utf-8"))
             self._resident = self.summary.get("schema_version") == RESIDENT_VERSION
-            self._grouped = self.summary.get("schema_version") == GROUPED_VERSION
+            self._grouped = self.summary.get("schema_version") in (GROUPED_VERSION, LOCAL_VERSION)
             self._sparse_terms = self._grouped and bool(self.conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='term_fences'"
             ).fetchone())
@@ -1680,6 +1687,8 @@ class CompactCorpusReader:
             self._generation_key = file_key if _file_key(resolved) == file_key else None
             dictionaries = _dictionaries(self.conn, self._generation_key, self._phrases)
             self._models = dictionaries
+            if self.summary.get("schema_version") == LOCAL_VERSION and "source_books" not in dictionaries:
+                raise DataError("Missing source books")
             self._hot = None
             if self._resident and preload_index:
                 self._load_index()
@@ -1913,7 +1922,7 @@ class CompactCorpusReader:
                     ).fetchone()
                     if row is None:
                         raise DataError(f"Missing extra occurrences for sentence {sid}")
-                    pairs = occurrence_pairs(self._dctx_plain.decompress(row[0]), slot)
+                    pairs = occurrence_pairs(self._occurrence_block(row[0]), slot)
             else:
                 row = self.conn.execute(
                     "SELECT zblob FROM multi_occurrences WHERE sid = ?", (sid,)
@@ -1927,6 +1936,12 @@ class CompactCorpusReader:
                     for wn, ord_val in pairs
                 ]
         return result
+
+    def _occurrence_block(self, blob: bytes) -> bytes:
+        if blob[:1] == b"\x09" and "citations" in self._models:
+            unpack, model = self._models["citations"]
+            return unpack(model, blob[1:])
+        return self._dctx_plain.decompress(blob)
 
     def _rerank_and_hydrate(
         self,
@@ -2404,7 +2419,7 @@ def verify_compact_database(
             ).fetchone()
             meta_schema = schema_row[0].decode("utf-8") if schema_row else None
             summary_schema = reader.summary.get("schema_version")
-            supported = (SCHEMA_VERSION, DENSE_VERSION, REFINED_VERSION, PHRASE_VERSION, STREAM_VERSION, RESIDENT_VERSION, GROUPED_VERSION)
+            supported = (SCHEMA_VERSION, DENSE_VERSION, REFINED_VERSION, PHRASE_VERSION, STREAM_VERSION, RESIDENT_VERSION, GROUPED_VERSION, LOCAL_VERSION)
             if meta_schema != summary_schema or meta_schema not in supported:
                 raise DataError(
                     f"Unsupported schema_version: meta={meta_schema!r}, summary={summary_schema!r} "

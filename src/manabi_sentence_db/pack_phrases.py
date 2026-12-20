@@ -172,7 +172,12 @@ def codes(freq):
             break
         floor *= 2
     pairs = sorted(zip(depths[: len(words)], words, strict=True))
-    return b"".join(bytes((bits, len(w) // 2)) + w for bits, w in pairs)
+    return b"".join(
+        bytes((bits, w[0]))
+        if len(w) == 1 and 128 <= w[0] <= 138
+        else bytes((bits, len(w) // 2)) + w
+        for bits, w in pairs
+    )
 
 
 def train(reader, workers, *, merge=False):

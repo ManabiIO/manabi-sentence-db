@@ -9,9 +9,33 @@ import zstandard
 
 from .compact_codec import BlockDecoder, DenseBlock
 from .serialization import DataError
-from .work_templates import restore
+from .work_templates import restore, talk_row
 
 PHRASE_VERSION = "compact-serving-v5"
+
+
+def _load_source_books(codec, data):
+    if not hasattr(codec, "unpack_citations"):
+        raise DataError("Rebuild the native codec for compact-serving-v9")
+    if len(data) < 259:
+        raise DataError("Truncated source directory")
+    routing = data[3:259]
+    pos = 259
+    books = []
+    while pos < len(data):
+        if pos + 4 > len(data) or len(books) >= 4:
+            raise DataError("Invalid source book directory")
+        n = struct.unpack_from("<I", data, pos)[0]
+        pos += 4
+        if not n or pos + n > len(data):
+            raise DataError("Truncated source book")
+        raw = zstandard.decompress(data[pos : pos + n])
+        books.append((codec.decode, codec.load(raw)))
+        del raw
+        pos += n
+    if max(routing) >= len(books):
+        raise DataError("Unknown source book")
+    return tuple(books[i] for i in routing)
 
 
 def load_models(conn, dictionaries):
@@ -28,6 +52,13 @@ def load_models(conn, dictionaries):
     # the fallback table. Only the native decoder tables need to survive.
     for key, target in (("stream_book", "stream_book"), ("phrase_book", "book")):
         if key == "stream_book" and key not in models:
+            continue
+        if key == "stream_book" and models[key].startswith(b"\0M9"):
+            dictionaries["source_books"] = _load_source_books(codec, models.pop(key))
+            model = conn.execute("SELECT v FROM meta WHERE k='citation_model'").fetchone()
+            if model is None:
+                raise DataError("Missing citation model")
+            dictionaries["citations"] = (codec.unpack_citations, codec.gap_load(model[0]))
             continue
         raw = zstandard.decompress(models.pop(key))
         dictionaries[target] = (codec.decode, codec.load(raw))
@@ -146,6 +177,9 @@ class PhraseWorks:
             import _manabi_phrases as codec
 
             line = codec.work_line(self.raw, index)
+            if self.templates is not None and line.startswith(b"T"):
+                self.parsed[index] = talk_row(json.loads(line[1:]))
+                return self.parsed[index]
             if self.templates is not None:
                 line = restore(line, self.templates)
             self.parsed[index] = json.loads(line.decode("utf-8"))

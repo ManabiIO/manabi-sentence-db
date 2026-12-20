@@ -1,14 +1,169 @@
 # Compact sentence storage
 
-Use **[v8](#v8-disk-backed-search)** for the smallest disk-backed build
-tested here. It holds all 61,196,048 sentences in **3,216,736,256 bytes**
-(3.217 GB, 2.996 GiB). This saves **51.26%** against the 6.600 GB
-original and another **454,393,856 bytes** against [lean v6](#lean-v6).
-There is no sidecar and no startup scan. Keep mapping off, the default.
+The smallest disk-backed generation is **v9**. It retains all 61,196,048
+sentences in **2,985,328,640 bytes** (2.985 GB or 2.780 GiB). This saves
+**54.77%** against the 6,599,606,272-byte original and **231,407,616 bytes**
+against [v8](#v8-disk-backed-search). The SQLite file is self-contained.
+The native decoder is shared application code. Keep mapping off, the default.
+
+## V9 source-specific compression
+
+The verified file is `manabi-contemporary-learner-k80-en.v9.sqlite3`.
+SHA-256 is `4ba3eb7d036beef38e989f09965847762dc6213db69ebc0ac4837ac017b1d9d5`.
+Use the new reader and matching native extension together. Older files still
+work with this reader. The conversion does not switch the deployed database.
+
+| Component including SQLite pages | v8 MB | v9 MB | Saved MB |
+| --- | ---: | ---: | ---: |
+| Text and primary work references | 1,949.89 | 1,778.42 | 171.47 |
+| Additional citations | 131.30 | 103.06 | 28.25 |
+| Work metadata | 287.87 | 264.27 | 23.59 |
+| Frequent postings | 533.30 | 523.37 | 9.93 |
+| Models and metadata | 13.73 | 15.56 | −1.84 |
+| Other tables and indexes | 300.65 | 300.65 | 0 |
+| **Total** | **3,216.74** | **2,985.33** | **231.41** |
+
+* Four canonical Huffman tables specialize in Diet transcripts, KAKEN
+  research, Wikipedia articles and the remaining sources. Training starts
+  with the v8 vocabulary, samples 105,000 blocks deterministically and
+  holds out one in ten. It counts the symbols used by the minimum-bit
+  parse, including references to previous text within a restart group.
+  The serving process loads only the decoder tables.
+* A reference can copy 2–305 UTF-16 units, including overlapping runs.
+  Even the longest reference stays within the same eight sentences.
+  Each restart is independently readable. No previous group, document
+  reconstruction or full index in RAM is needed. Mixed-source blocks
+  can retain a Zstandard header. A legacy block can stay intact where
+  that costs less.
+* Additional citations predict the first work from the previous nonempty
+  list and predict the ordinal when a work repeats at the same position.
+  The integer coder preserves order, duplicates and gaps. Oversized or
+  unprofitable blocks keep their old frames. The converter compared every
+  rewritten block to its original directory and integer payload.
+* A second Wikipedia attribution template stores the variable fields
+  only when reconstruction reproduces the original JSON exactly. Refit
+  gap probabilities save space without making search groups coarser.
+  The prefix, restart sizes, skip ranges, stored IDs, source and English
+  filters, rare-term index, ranking and paging semantics are unchanged.
+
+### Reproduce and verify v9
+
+Start with the [sparse v8 file](#v8-disk-backed-search). Use fresh output
+paths. The offline build needs more memory than the serving reader for
+training, compression and packing the frequent-term table.
+
+```sh
+mkdir -p build
+native="$PWD/build/compact-v9"
+uv run --locked python -m manabi_sentence_db.build_phrase_codec "$native"
+export PYTHONPATH="$native${PYTHONPATH:+:$PYTHONPATH}"
+stem=data/research/serving-compact-20261216/manabi-contemporary-learner-k80-en
+source_db="$stem.v8-sparse.sqlite3"
+target="$stem.v9.sqlite3"
+uv run --locked python -m manabi_sentence_db.repack_compact "$source_db" "$target" --local-phrases --workers 7
+uv run --locked python benchmarks/verify_compact_storage.py "$source_db" "$target" --workers 6
+uv run --locked python benchmarks/compact_storage.py --baseline "$source_db" --candidate "$target" --rounds 50
+uv run --locked python benchmarks/compact_memory.py "$target"
+uv run --locked python benchmarks/compact_memory.py "$target" --readers 8 --rounds 12 --citations 500
+```
+
+The measured copy was assembled in stages. SQLite integrity and a
+3,000-sentence check passed. An exhaustive comparison verified decoded
+text and provenance for all 61,196,048 sentences, 440,663 work blocks,
+375,709 additional citation blocks, 248,647 translation records, 239,800
+frequent postings, 300,756 rare-term blocks, 18,798 fences and the
+unchanged metadata. The work comparison was rerun after fixing the
+verifier's handling of newline-delimited records. Additional comparisons
+against lean v6 matched on 3,000 random sentence reads, 6,000 rare keys,
+750 searches, 200 deeper pages and 14 broader queries.
+
+### V9 serving measurements
+
+Three fresh processes ran 16 searches and 7,100 random primary citation
+reads each. Peak resident memory including Python was 83.8, 84.3 and
+85.7 MB. Median open time was 107.9 ms. Eight threads sharing one set of
+models peaked at 145.9 MB. The earlier v8 runs peaked at 78.2 MB for the
+median single reader and 143.9 MB for eight readers. These are process
+measurements on the same Mac at different times. They exclude external
+filesystem cache and other processes.
+
+A separate 12-round stress test interleaved the 16 searches and 500
+random citation reads per reader per round. With eight threads, v9 RSS
+went from 144.2 MB after round one to 144.9 MB after round twelve.
+Search p50/p95 was 65.5/308.3 ms, compared with 55.9/287.0 ms for v8.
+With two v9 threads, RSS went from 91.0 to 91.9 MB and p50/p95 was
+7.4/37.2 ms. These runs exclude external request queueing. Use the
+service's actual query mix to choose a concurrency limit.
+
+The timings below use 50 paired rounds per baseline. Each pair alternates
+order and checks full response equality. Fresh readers have empty reader
+caches. Repeat measures immediate reuse. The tests exclude connection
+creation. Host load was high and variable, with no control over the
+filesystem cache. Compare the two sides of each pair. The CLI above uses
+the current code on both sides. For these tables each baseline used its
+archived Python reader and the installed native codec where applicable.
+
+Against the original v2, all 19 medians improved for fresh and repeated
+reads. CPU time improved at median and p95 in all cases. Wall-clock p95
+improved for 18 of 19 fresh workloads and all repeated workloads. The
+exception was the 20-citation page. In a separate 1,000-pair check of
+that same page, fresh wall p50 improved from 1.729 to 1.257 ms and p95
+from 7.799 to 6.227 ms. Against v8 the same longer test gave p50 of
+1.389 vs 1.376 ms and p95 of 3.949 vs 4.413 ms. These tests cover
+[citation retrieval](#i1-scope) only. The Django I+1 vocabulary search
+runs separately.
+
+Against v8, fresh wall medians improved in 10 of 19 cases and fresh CPU
+medians in 14 of 19. The smaller file comes with added decoder memory
+and some latency regressions. Keep v8 available for rollback.
+
+| Workload | Fresh p50, original v2 (6dee9de) → v9 (ms) | Fresh p95 | Repeat p50 | Repeat p95 |
+| --- | ---: | ---: | ---: | ---: |
+| japanese | 3.384 → 2.190 | 7.969 → 5.609 | 0.966 → 0.291 | 2.090 → 0.717 |
+| common_term | 5.844 → 2.162 | 12.223 → 6.310 | 3.354 → 0.267 | 7.683 → 0.779 |
+| source | 16.101 → 4.246 | 40.283 → 8.736 | 11.819 → 1.106 | 18.922 → 2.892 |
+| rare | 3.988 → 2.643 | 10.477 → 5.017 | 0.714 → 0.307 | 1.810 → 0.983 |
+| cold_term | 4.468 → 2.953 | 9.239 → 4.771 | 0.457 → 0.238 | 1.071 → 0.323 |
+| common_translation | 18.390 → 2.921 | 30.339 → 5.197 | 16.389 → 1.218 | 22.684 → 4.062 |
+| japanese_inflection | 5.403 → 2.991 | 8.951 → 6.296 | 1.135 → 0.450 | 2.984 → 1.110 |
+| english_phrase | 8.726 → 1.861 | 19.075 → 4.271 | 6.915 → 0.635 | 11.033 → 2.016 |
+| filtered | 27.203 → 5.373 | 45.914 → 9.861 | 21.108 → 2.252 | 30.875 → 3.868 |
+| paging | 16.224 → 8.082 | 29.507 → 17.649 | 4.239 → 1.500 | 5.874 → 2.829 |
+| multiple_terms | 8.470 → 3.168 | 17.763 → 6.557 | 5.653 → 0.684 | 12.210 → 1.277 |
+| exclusion | 3.174 → 2.137 | 6.276 → 5.986 | 1.079 → 0.398 | 3.301 → 1.464 |
+| mixed_language | 7.014 → 1.239 | 13.319 → 2.189 | 5.685 → 0.338 | 9.837 → 0.911 |
+| three_terms | 270.578 → 49.190 | 507.575 → 86.276 | 259.781 → 0.892 | 466.249 → 1.760 |
+| deep_intersection | 63.293 → 39.442 | 185.434 → 65.581 | 33.217 → 2.173 | 49.803 → 4.551 |
+| mixed_group_sizes | 9.616 → 6.250 | 14.089 → 13.897 | 5.269 → 0.617 | 9.862 → 1.569 |
+| scattered_reads | 11.124 → 5.959 | 26.893 → 15.477 | 2.147 → 0.518 | 6.610 → 1.681 |
+| primary_citation_hydration | 1.702 → 1.291 | 3.174 → 4.029 | 0.254 → 0.068 | 0.809 → 0.247 |
+| scattered_100_citations | 12.441 → 7.743 | 27.070 → 15.231 | 1.591 → 0.372 | 4.145 → 1.156 |
+
+| Workload | Fresh p50, v8 (2ae1d95) → v9 (ms) | Fresh p95 | Repeat p50 | Repeat p95 |
+| --- | ---: | ---: | ---: | ---: |
+| japanese | 2.421 → 2.513 | 7.156 → 6.407 | 0.287 → 0.307 | 1.280 → 1.106 |
+| common_term | 2.609 → 2.172 | 7.923 → 6.282 | 0.278 → 0.262 | 1.129 → 0.848 |
+| source | 5.488 → 4.400 | 14.461 → 11.843 | 0.840 → 1.053 | 2.445 → 3.712 |
+| rare | 3.136 → 2.707 | 7.727 → 10.511 | 0.324 → 0.266 | 1.301 → 0.934 |
+| cold_term | 3.207 → 3.013 | 8.545 → 9.379 | 0.248 → 0.243 | 1.013 → 0.687 |
+| common_translation | 3.185 → 3.225 | 8.137 → 16.817 | 1.204 → 1.234 | 3.979 → 6.090 |
+| japanese_inflection | 3.466 → 3.789 | 12.727 → 9.713 | 0.438 → 0.434 | 1.578 → 1.748 |
+| english_phrase | 2.325 → 1.836 | 13.598 → 9.764 | 0.719 → 0.625 | 2.776 → 6.781 |
+| filtered | 6.234 → 6.949 | 13.620 → 16.198 | 2.575 → 2.551 | 7.889 → 6.435 |
+| paging | 10.927 → 11.222 | 27.502 → 18.117 | 1.472 → 1.481 | 7.132 → 4.537 |
+| multiple_terms | 3.293 → 3.865 | 10.738 → 9.044 | 0.791 → 0.768 | 1.608 → 1.842 |
+| exclusion | 2.433 → 2.437 | 7.688 → 9.227 | 0.404 → 0.368 | 1.466 → 1.043 |
+| mixed_language | 1.288 → 1.156 | 4.267 → 4.625 | 0.351 → 0.353 | 1.103 → 1.058 |
+| three_terms | 63.327 → 56.248 | 123.389 → 99.205 | 0.813 → 0.844 | 1.796 → 2.215 |
+| deep_intersection | 53.063 → 50.622 | 94.431 → 108.276 | 2.215 → 2.159 | 9.664 → 5.126 |
+| mixed_group_sizes | 7.495 → 7.957 | 17.143 → 25.977 | 0.597 → 0.598 | 2.230 → 3.250 |
+| scattered_reads | 7.766 → 7.048 | 21.159 → 17.598 | 0.462 → 0.496 | 1.901 → 2.639 |
+| primary_citation_hydration | 1.633 → 1.207 | 4.523 → 6.216 | 0.073 → 0.068 | 0.463 → 0.550 |
+| scattered_100_citations | 8.239 → 8.493 | 20.328 → 17.587 | 0.363 → 0.362 | 2.568 → 1.946 |
 
 ## V8 disk-backed search
 
-The selected file is `manabi-contemporary-learner-k80-en.v8-sparse.sqlite3`.
+The v8 file is `manabi-contemporary-learner-k80-en.v8-sparse.sqlite3`.
 SHA-256 is `bcd86e090c65525995bce2dda35539461e618c9ace44595ceaeae703f09f14d3`.
 Use the current reader with its rebuilt C++17 extension. The file stays
 immutable. The reader also supports the older formats for rollback.

@@ -36,18 +36,28 @@ struct Entry {
 };
 static_assert(sizeof(Entry) == 8);
 struct Code {
-    U value, bits;
+    U value, bits, id = 0;
 };
 struct Node {
     std::vector<std::pair<U, U>> children;
     Code code{};
 };
+// V9 reserves codebook length tags 128..138 for copies within one restart.
+// Each tag specifies a length interval, followed by the extra length bits
+// and a distance minus one in ceil(log2(produced units)) bits, capped at 12.
+constexpr U copy_base[] = {2, 3, 4, 5, 6, 7, 8, 9, 10, 18, 50};
+constexpr U copy_extra[] = {0, 0, 0, 0, 0, 0, 0, 0, 3, 5, 8};
+constexpr U copy_count = sizeof(copy_base) / sizeof(U);
+U distance_bits(U position) {
+    return position <= 1 ? 0 : std::min(12u, 32u - __builtin_clz(position - 1));
+}
 struct Book {
     std::vector<Entry> table;
     std::vector<Byte> strings;
     std::vector<Node> tree;
-    std::array<U, 65536> root{};
+    std::vector<U> root;
     Code literal{};
+    std::array<Code, copy_count> copies{};
     void insert(const Byte *p, U n, Code code) {
         if (!n) {
             check(!literal.bits);
@@ -79,8 +89,10 @@ struct Book {
     void load(const Byte *p, size_t n, bool encoder) {
         check(n > 0 && n < 32 * 1024 * 1024);
         table.resize(1u << prefix);
-        if (encoder)
+        if (encoder) {
+            root.resize(65536);
             tree.emplace_back();
+        }
         U base = 0, last = 0, escapes = 0;
         size_t pool_bytes = 0;
         // The canonical order groups all codes of the same length together.
@@ -92,7 +104,8 @@ struct Book {
             if (bits > prefix)
                 table[base >> (maxbits - prefix)].size = maxbits - bits + 1;
             base += 1u << (maxbits - bits);
-            U length = 2 * U(p[i + 1]);
+            check(p[i + 1] < 128 + copy_count);
+            U length = p[i + 1] < 128 ? 2 * U(p[i + 1]) : 0;
             check(length <= 254 && length <= n - i - 2);
             if (length > 6)
                 pool_bytes += length;
@@ -107,20 +120,28 @@ struct Book {
         table.reserve(entries);
         strings.reserve(pool_bytes);
         base = 0;
+        U id = 0;
         while (n) {
             check(n >= 2);
-            U bits = *p++, length = 2 * U(*p++);
+            U bits = *p++, tag = *p++, length = tag < 128 ? 2 * tag : 0;
             n -= 2;
             check(bits && bits <= maxbits && bits >= last && length <= n && length <= 254);
             last = bits;
             U width = 1u << (maxbits - bits);
             check(base + width <= mask + 1);
-            if (!length)
+            Code code{base >> (maxbits - bits), bits, id++};
+            if (!tag)
                 ++escapes;
-            if (encoder)
-                insert(p, length, {base >> (maxbits - bits), bits});
+            if (encoder && tag < 128)
+                insert(p, length, code);
             Entry e{0, 0, Byte(length), Byte(bits)};
-            if (length <= 6)
+            if (tag >= 128) {
+                U k = tag - 128;
+                check(k < copy_count && !copies[k].bits);
+                copies[k] = code;
+                // Ordinary UTF-16 expansions always have even sizes.
+                e = {copy_base[k], uint16_t(copy_extra[k]), 1, Byte(bits)};
+            } else if (length <= 6)
                 std::memcpy(&e, p, length);
             else {
                 e.offset = strings.size();
@@ -145,17 +166,31 @@ struct Book {
             base += width;
         }
         check(base == mask + 1 && escapes == 1);
+        for (auto code : copies)
+            check(bool(code.bits) == bool(copies[0].bits));
         for (auto &node : tree)
             std::sort(node.children.begin(), node.children.end());
     }
-    std::vector<Byte> encode(const Byte *p, size_t n) const {
+    std::vector<Byte> encode(const Byte *p, size_t n, std::vector<U> *tokens) const {
         check(n % 2 == 0 && n <= 8 * 1024 * 1024 && !tree.empty());
         struct Step {
             U cost, next;
             Code code;
+            U suffix = 0, bits = 0;
         };
         U count = n / 2;
         std::vector<Step> best(count + 1);
+        std::vector<int> previous;
+        if (copies[0].bits) {
+            std::array<int, 1024> last;
+            last.fill(-1);
+            previous.resize(count, -1);
+            for (U i = 0; i + 1 < count; ++i) {
+                U hash = (word(p + 2*i) * 517 + word(p + 2*i + 2) * 31) & 1023;
+                previous[i] = last[hash];
+                last[hash] = int(i);
+            }
+        }
         for (U i = count; i-- > 0;) {
             U ch = word(p + i * 2);
             auto &choice = best[i];
@@ -174,6 +209,27 @@ struct Book {
                     break;
                 state = it->second;
             }
+            if (previous.empty())
+                continue;
+            // Each length has a fixed cost at this position. Once the
+            // nearest occurrence covers it, older matches cannot improve it.
+            U covered = 1, probes = 0, bits = distance_bits(i);
+            U limit = std::min(305u, count - i);
+            for (int at = previous[i]; at >= 0 && i - at <= 4096 && covered < limit &&
+                 probes++ < 32; at = previous[at]) {
+                U length = 0;
+                while (length < limit && word(p + 2*(at + length)) == word(p + 2*(i + length)))
+                    ++length;
+                while (covered < length) {
+                    U len = ++covered;
+                    U k = len < 10 ? len - 2 : len < 18 ? 8 : len < 50 ? 9 : 10;
+                    U extra = bits + copy_extra[k];
+                    U cost = copies[k].bits + extra + best[i + len].cost;
+                    if (cost < choice.cost)
+                        choice = {cost, i + len, copies[k],
+                                  ((len - copy_base[k]) << bits) | (i - at - 1), extra};
+                }
+            }
         }
         std::vector<Byte> result;
         result.reserve(4 + (best[0].cost + 7) / 8);
@@ -191,7 +247,11 @@ struct Book {
         };
         for (U i = 0; i < count; i = best[i].next) {
             auto c = best[i].code;
+            if (tokens)
+                tokens->push_back(c.id);
             emit(c);
+            if (best[i].bits)
+                emit({best[i].suffix, best[i].bits});
             if (c.bits == literal.bits && c.value == literal.value)
                 emit({word(p + 2 * i), 16});
         }
@@ -201,7 +261,7 @@ struct Book {
     }
     // Eight rows per restart. Each directory entry holds the cumulative
     // byte count of encoded groups, excluding the directory itself.
-    std::vector<Byte> groups(const Byte *p, size_t n) const {
+    std::vector<Byte> groups(const Byte *p, size_t n, std::vector<U> *tokens = nullptr) const {
         check(n % 2 == 0);
         std::vector<Byte> directory, data;
         size_t first = 0;
@@ -212,7 +272,7 @@ struct Book {
             ++rows;
             if (rows % 8 && i < n)
                 continue;
-            auto group = encode(p + first, i - first);
+            auto group = encode(p + first, i - first, tokens);
             data.insert(data.end(), group.begin(), group.end());
             check(data.size() <= 65535 && rows <= 32);
             directory.push_back(data.size());
@@ -261,6 +321,7 @@ struct Book {
                 }
         };
         auto dst = allocate(bytes);
+        const auto begin = dst;
         if (!dst)
             return;
         while (bytes) {
@@ -280,6 +341,21 @@ struct Book {
                 *dst++ = v;
                 *dst++ = v >> 8;
                 bytes -= 2;
+            } else if (e.size == 1) {
+                U units = U(dst - begin) / 2;
+                U bits = distance_bits(units);
+                refill();
+                check(have >= int(bits + e.tail));
+                have -= bits + e.tail;
+                U suffix = U(acc >> have);
+                U length = e.offset + ((suffix >> bits) & ((1u << e.tail) - 1));
+                U distance = 1 + (suffix & ((1u << bits) - 1));
+                check(distance <= units && length * 2 <= bytes);
+                auto from = dst - 2 * distance;
+                bytes -= length * 2;
+                // Forward copies may overlap, including a run of one unit.
+                for (U j = 0; j < length * 2; ++j)
+                    *dst++ = *from++;
             } else {
                 check(e.size <= bytes);
                 if (e.size <= 6) {
@@ -335,7 +411,7 @@ PyObject *load(PyObject *, PyObject *args) {
         return PyErr_Format(PyExc_ValueError, "%s", ex.what());
     }
 }
-template <bool encode> PyObject *transform(PyObject *, PyObject *args) {
+template <bool encode, bool trace = false> PyObject *transform(PyObject *, PyObject *args) {
     const Byte *p;
     Py_ssize_t n;
     PyObject *model;
@@ -348,14 +424,17 @@ template <bool encode> PyObject *transform(PyObject *, PyObject *args) {
     try {
         if constexpr (encode) {
             std::vector<Byte> data;
+            std::vector<U> tokens;
             PyThreadState *saved = PyEval_SaveThread();
             try {
-                data = b->groups(p, n);
+                data = b->groups(p, n, trace ? &tokens : nullptr);
             } catch (...) {
                 PyEval_RestoreThread(saved);
                 throw;
             }
             PyEval_RestoreThread(saved);
+            if constexpr (trace)
+                return PyBytes_FromStringAndSize((char *)tokens.data(), tokens.size() * sizeof(U));
             return PyBytes_FromStringAndSize((char *)data.data(), data.size());
         } else
             return b->decode(p, n, group);
@@ -632,6 +711,7 @@ PyObject *work_line(PyObject *, PyObject *args) {
 }
 #include "compact_streams.hpp"
 #include "resident_index.hpp"
+#include "citations.hpp"
 
 PyMethodDef methods[] = {{"index_create", resident::create, METH_VARARGS, nullptr},
                          {"group_posting", resident::group_posting, METH_VARARGS, nullptr},
@@ -639,6 +719,9 @@ PyMethodDef methods[] = {{"index_create", resident::create, METH_VARARGS, nullpt
                          {"index_scan", resident::scan, METH_VARARGS, nullptr},
                          {"index_append", resident::append, METH_VARARGS, nullptr},
                          {"index_finish", resident::finish, METH_VARARGS, nullptr},
+                         {"citation_events", stream<citations::pack<true>>, METH_VARARGS, nullptr},
+                         {"pack_citations", stream<citations::pack<false>>, METH_VARARGS, nullptr},
+                         {"unpack_citations", stream<citations::unpack>, METH_VARARGS, nullptr},
                          {"pack_header", stream<pack_header>, METH_VARARGS, nullptr},
                          {"unpack_header", stream<unpack_header>, METH_VARARGS, nullptr},
                          {"pack_lists", stream<pack_lists>, METH_VARARGS, nullptr},
@@ -650,6 +733,7 @@ PyMethodDef methods[] = {{"index_create", resident::create, METH_VARARGS, nullpt
                          {"decode_varints", decode_varints, METH_VARARGS, nullptr},
                          {"match_posting", match_posting, METH_VARARGS, nullptr},
                          {"load", load, METH_VARARGS, nullptr},
+                         {"phrase_tokens", transform<true, true>, METH_VARARGS, nullptr},
                          {"encode", transform<true>, METH_VARARGS, nullptr},
                          {"decode", transform<false>, METH_VARARGS, nullptr},
                          {nullptr, nullptr, 0, nullptr}};

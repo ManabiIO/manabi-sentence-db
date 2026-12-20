@@ -32,9 +32,26 @@ def _wiki(row):
     )
 
 
+def talk_row(row):
+    """Restore the oldid-only attribution used by the discussion archives."""
+    title, revision = row[3:5]
+    url = "https://ja.wikipedia.org"
+    escaped = quote(title.replace(" ", "_"), safe=":/()")
+    link = f"{url}/w/index.php?oldid={revision}"
+    return row + [
+        f"{url}/wiki/{escaped}",
+        f"Wikipedia contributors, '{title}', Japanese Wikipedia (CC BY-SA 4.0)",
+        link,
+        link,
+        "",
+    ]
+
+
 def restore(line: bytes, templates: tuple[bytes, ...]) -> bytes:
     if line.startswith(b"["):
         return line
+    if line.startswith(b"T"):
+        return canonical_json(talk_row(json.loads(line[1:])))
     if line.startswith(b"W"):
         return _wiki(json.loads(line[1:]))
     number, key, url = line.split(b"\t", 2)

@@ -1,4 +1,4 @@
-"""Compare v3–v7 to the original v2, or a grouped v8 file to its v6 input."""
+"""Compare v3–v7 to the original v2, or v8/v9 to their immediate inputs."""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ from manabi_sentence_db.compact_database import (
     _unpack_text_block,
 )
 from manabi_sentence_db.compact_terms import unpack_terms
-from manabi_sentence_db.grouped_index import FENCE_STRIDE, GROUPED_VERSION, split
+from manabi_sentence_db.grouped_index import FENCE_STRIDE, GROUPED_VERSION, LOCAL_VERSION, split
 from manabi_sentence_db.phrase_codec import PHRASE_VERSION
 from manabi_sentence_db.resident_index import RESIDENT_VERSION
 from manabi_sentence_db.serialization import DataError
@@ -238,12 +238,117 @@ def _verify_grouped(a, b, positions):
         print(f"{table}: {rows:,} rows match", flush=True)
 
 
+def _compare_text(args):
+    before, after, lo, hi = args
+    with CompactCorpusReader(before) as a, CompactCorpusReader(after) as b:
+        sql = "SELECT * FROM text_blocks WHERE block_id>=? AND block_id<? ORDER BY block_id"
+        count = 0
+        for bid, left, right in zip(
+            range(lo, hi),
+            a.conn.execute(sql, (lo, hi)),
+            b.conn.execute(sql, (lo, hi)),
+            strict=True,
+        ):
+            raw = a._dctx_text.decompress(left[1])
+            if left[0] != bid or right[0] != bid or raw != b._dctx_text.decompress(right[1]):
+                raise DataError(f"Text or provenance differs at block {bid}")
+            count += raw[0]
+        return count
+
+
+def _compare_posting(a, b, old, new):
+    from manabi_sentence_db.compact_database import _parse_posting_index
+
+    left = split(old)
+    right = split(new)
+    if left[2:] != right[2:]:
+        return False
+    for x, y in zip(left[:2], right[:2], strict=True):
+        if x is None or y is None:
+            if x is not y:
+                return False
+            continue
+
+        def chunks(reader, blob):
+            for first, start, size, compressed in _parse_posting_index(blob)[1]:
+                data = blob[start : start + size]
+                yield first, reader._dctx_postings.packed(data, compressed, first).obj
+
+        if any(u != v for u, v in zip(chunks(a, x), chunks(b, y), strict=True)):
+            return False
+    return True
+
+
+def _verify_local(a, b, workers):
+    blocks = (a.summary["counts"]["sentences"] + TEXT_BLOCK_SIZE - 1) // TEXT_BLOCK_SIZE
+    span = (blocks + workers - 1) // workers
+    tasks = [(a.path, b.path, lo, min(lo + span, blocks)) for lo in range(0, blocks, span)]
+    with ProcessPoolExecutor(workers) as pool:
+        count = sum(pool.map(_compare_text, tasks))
+    if count != a.summary["counts"]["sentences"]:
+        raise DataError("Sentence count differs")
+    print(f"{count:,} sentences match", flush=True)
+
+    _compare_local_tables(a, b)
+
+
+def _compare_local_tables(a, b):
+    def work(reader, blob):
+        raw = reader._dctx_work.decompress(blob)
+        if blob[0] < 128:
+            return raw
+        return b"\n".join(restore(line, reader._templates) for line in raw.split(b"\n"))
+
+    for table in (
+        "meta",
+        "licenses",
+        "sources",
+        "term_blocks",
+        "term_fences",
+        "translations",
+        "work_blocks",
+        "occurrence_blocks",
+        "hot_postings",
+    ):
+        sql = f"SELECT * FROM {table} ORDER BY rowid"
+        if table == "meta":
+            sql = (
+                "SELECT * FROM meta WHERE k NOT IN ('summary_json','schema_version',"
+                "'citation_model','stream_book','gap_model') ORDER BY k"
+            )
+        elif table == "term_fences":
+            sql = "SELECT * FROM term_fences ORDER BY first_term"
+        elif table == "hot_postings":
+            sql = "SELECT * FROM hot_postings ORDER BY term"
+        rows = 0
+        for left, right in zip(a.conn.execute(sql), b.conn.execute(sql), strict=True):
+            if table == "hot_postings":
+                equal = left[:2] == right[:2] and _compare_posting(a, b, left[2], right[2])
+            elif table == "occurrence_blocks":
+                equal = left[0] == right[0] and a._occurrence_block(left[1]) == b._occurrence_block(
+                    right[1]
+                )
+            elif table == "work_blocks" and left != right:
+                equal = left[0] == right[0] and work(a, left[1]) == work(b, right[1])
+            else:
+                equal = left == right
+            if not equal:
+                raise DataError(f"Mismatch in {table} at {left[0]!r}")
+            rows += 1
+        print(f"{table}: {rows:,} rows match", flush=True)
+
+
 def verify(before, after, workers):
     with CompactCorpusReader(before) as a, CompactCorpusReader(after) as b:
         version = b.summary.get("schema_version")
         expected = dict(a.summary, schema_version=version)
         if b._refined:
             expected["work_block_size"] = REFINED_WORK_SIZE
+        if version == LOCAL_VERSION:
+            if a.summary["schema_version"] != GROUPED_VERSION or expected != b.summary:
+                raise DataError("Expected v9 and its matching v8 input")
+            _verify_local(a, b, workers)
+            return
         if version == GROUPED_VERSION:
             if a.summary["schema_version"] != STREAM_VERSION or expected != b.summary:
                 raise DataError("Expected v8 and its matching v6 input")

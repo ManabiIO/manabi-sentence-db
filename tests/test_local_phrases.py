@@ -1,0 +1,99 @@
+"""Coverage for source-specific phrase books and compressed extra citations."""
+
+import struct
+
+import pytest
+from test_compact_database import _sample_archives
+from test_compact_database import phrase_codec as phrase_codec
+
+from manabi_sentence_db.compact_codec import pack_occurrences, pack_pairs
+from manabi_sentence_db.compact_database import CompactCorpusReader, build_compact_database
+from manabi_sentence_db.local_phrases import _vocabulary
+from manabi_sentence_db.pack_phrases import codes
+from manabi_sentence_db.phrase_codec import _load_source_books
+from manabi_sentence_db.repack_compact import repack
+from manabi_sentence_db.serialization import DataError, canonical_json
+from manabi_sentence_db.stream_codec import _short_groups
+from manabi_sentence_db.work_templates import restore, talk_row
+
+
+def test_overlap_copies_and_independent_restarts(phrase_codec):
+    c = phrase_codec
+    weights = {bytes([k]): 100 for k in range(128, 139)}
+    weights[b""] = 2
+    table = codes(weights)
+    words = [w for w, _ in _vocabulary(table)]
+    encoder = c.load(table, True)
+    decoder = c.load(table)
+    texts = [("京" * 310 + "🍵" * 18 + str(i)) for i in range(32)]
+    raw = "\n".join(texts).encode("utf-16le")
+    ids = memoryview(c.phrase_tokens(encoder, raw)).cast("I")
+    assert bytes([138]) in {words[i] for i in ids}
+    data = _short_groups(c.encode(encoder, raw))
+    for group in (3, 1, 0, 2):
+        expected = "\n".join(texts[group * 8 : group * 8 + 8])
+        assert c.decode(decoder, data, group).decode("utf-16le") == expected
+    with pytest.raises(ValueError):
+        c.decode(decoder, data[:-1], 3)
+    # Make the shortest code a copy, then put it at the very start of a frame.
+    weights[bytes([128])] = 10000
+    book = c.load(codes(weights))
+    with pytest.raises(ValueError):
+        c.decode(book, struct.pack("<I", 2) + b"\x00")
+    with pytest.raises(ValueError):
+        c.load(bytes([1, 128, 1, 0]))
+    for bad in (b"\0M9", b"\0M9" + bytes(256), b"\0M9" + bytes(256) + b"\x01"):
+        with pytest.raises(DataError):
+            _load_source_books(c, bad)
+
+
+def test_citation_order_and_limits(phrase_codec):
+    c = phrase_codec
+    model = c.gap_load(struct.pack("<32H", *range(128, 4097, 128)) * 32)
+    rows = {
+        0: pack_pairs([[2500, 4], [2500, 1], [2509, 2]]),
+        1: pack_pairs([[2500, 5], [2500, 2], [2509, 1]]),
+        65: pack_pairs([[2, 9]]),
+        127: pack_pairs([[2, 9], [3, 2**31 - 1]]),
+    }
+    _, raw = next(pack_occurrences(rows))
+    payload = c.pack_citations(model, raw)
+    assert c.unpack_citations(model, payload) == raw
+    with pytest.raises(ValueError):
+        c.unpack_citations(model, payload[:-2])
+    with pytest.raises(ValueError):
+        c.pack_citations(model, raw[:-1])
+    _, wide = next(pack_occurrences({3: pack_pairs([[2**35, 4]])}))
+    with pytest.raises(ValueError):
+        c.pack_citations(model, wide)
+
+
+def test_talk_template_preserves_urls_and_attribution():
+    fields = [35, 1, "442903", "利用者‐会話:Something (町)", "4492121", "", 1, 1]
+    row = talk_row(fields)
+    assert row[8].endswith(":Something_(%E7%94%BA)")
+    assert row[10] == row[11] == "https://ja.wikipedia.org/w/index.php?oldid=4492121"
+    assert restore(b"T" + canonical_json(fields), ()) == canonical_json(row)
+
+
+def test_v9_roundtrip(tmp_path, phrase_codec):
+    paths = {n: tmp_path / f"v{n}" for n in (2, 3, 4, 5, 6, 8, 9)}
+    build_compact_database(_sample_archives(tmp_path), paths[2], fts_mode="zstd-postings")
+    with pytest.raises(DataError, match="compact-serving-v8"):
+        repack(paths[2], paths[9], local_phrases=True)
+    for a, b, opts in (
+        (2, 3, {}),
+        (3, 4, {"refine": True}),
+        (4, 5, {"phrases": True}),
+        (5, 6, {"streams": True}),
+        (6, 8, {"grouped": True}),
+        (8, 9, {"local_phrases": True}),
+    ):
+        repack(paths[a], paths[b], workers=1, **opts)
+    with CompactCorpusReader(paths[8]) as old, CompactCorpusReader(paths[9]) as new:
+        assert new.conn.execute("PRAGMA user_version").fetchone() == (109,)
+        assert not new._resident
+        for sid in range(old.summary["counts"]["sentences"]):
+            assert new.get_sentence(sid) == old.get_sentence(sid)
+        for query in ("パン", "パン en:bread", "新しい", "パン -メロンパン", "星雲"):
+            assert new.search_with_meta(query) == old.search_with_meta(query)

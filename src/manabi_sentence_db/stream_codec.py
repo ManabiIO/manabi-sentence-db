@@ -261,11 +261,20 @@ class StreamDecoder(PhraseDecoder):
         super().__init__(dictionaries)
         self.model = dictionaries["streams"]
         self.stream_book = dictionaries.get("stream_book", self.book)
+        self.stream_books = dictionaries.get("source_books") or (self.stream_book,) * 256
         self.unpack = codec.unpack_header
 
     def _stream(self, blob):
         end = 2 + blob[1]
-        return self.unpack(self.model, blob[2:end]), StreamRows(self.stream_book, blob[end:])
+        if blob[1]:
+            head = self.unpack(self.model, blob[2:end])
+        else:
+            # Mixed-source blocks use the first row's book and a v5 header.
+            end = 5 + int.from_bytes(blob[3:5], "little")
+            head = self.headers.decompress(blob[5:end], max_output_size=1024)
+            if len(head) < 10 or head[9] != blob[2]:
+                raise DataError("Inconsistent source header")
+        return head, StreamRows(self.stream_books[blob[2]], blob[end:])
 
     def block(self, blob):
         if blob[0] == 254:
