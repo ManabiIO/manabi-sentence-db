@@ -84,18 +84,29 @@ U read_column(const Byte *col, U i) {
         return UINT32_MAX; // Retain the wide v5 representation.
     return word(p) | (word(p + 2) << 16);
 }
-void write_column(std::vector<Byte> &out, const U (&values)[32]) {
+// A fixed prefix followed by two columns, each with a width byte and at
+// most 32 little-endian uint64 values. Avoid growing a vector for each hit.
+using Header = Byte[73 + 2 * (1 + 32 * 8)];
+Byte *write_column(Byte *out, const U (&values)[32]) {
     bool wide = *std::max_element(values, values + 32) > 255;
-    out.push_back(wide);
-    for (U v : values) {
-        if (wide) {
-            put16(out, v);
-            put16(out, v >> 16);
-            put16(out, 0);
-            put16(out, 0);
-        } else
-            out.push_back(v);
+    *out++ = wide;
+    if (wide) {
+        for (U v : values) {
+            for (U i = 0; i < 4; ++i)
+                out[i] = v >> (8 * i);
+            std::fill_n(out + 4, 4, 0);
+            out += 8;
+        }
+    } else {
+        std::copy_n(values, 32, out);
+        out += 32;
     }
+    return out;
+}
+PyObject *finish_header(Header &out, const U (&ord)[32], const U (&works)[32]) {
+    auto end = write_column(out + 73, ord);
+    end = write_column(end, works);
+    return PyBytes_FromStringAndSize((char *)out, end - out);
 }
 // Only full single-source blocks with monotone IDs use this representation.
 // Other blocks stay in the preceding format. Starting a new work resets
@@ -131,10 +142,10 @@ PyObject *unpack_header(const Gaps &model, const Byte *p, size_t n) {
     check(n >= 8);
     Reader r(model, p + 4, n - 4);
     U ctx = (p[0] % 4) * 4, ord[32], work[32];
-    std::vector<Byte> out(73, p[0]);
+    Header out{};
+    std::fill_n(out + 9, 32, p[0]);
     out[0] = 32;
-    std::copy_n(p + 1, 3, out.begin() + 1);
-    std::fill(out.begin() + 4, out.begin() + 9, 0);
+    std::copy_n(p + 1, 3, out + 1);
     for (U i = 0; i < 32; ++i) {
         U gap = i ? r.number(ctx) : 0;
         U previous = i ? work[i - 1] : 0;
@@ -146,9 +157,7 @@ PyObject *unpack_header(const Gaps &model, const Byte *p, size_t n) {
         out[41 + i] = r.symbol(ctx + 3) ^ (i ? ((out[40 + i] >> 1) & 1) : 0);
     }
     r.finish();
-    write_column(out, ord);
-    write_column(out, work);
-    return PyBytes_FromStringAndSize((char *)out.data(), out.size());
+    return finish_header(out, ord, work);
 }
 
 // The input is count, frequencies and concatenated v4 delta-varint lists.

@@ -290,6 +290,7 @@ def _confirmed(reader, rows, low, high, block_cache=None):
     # inside its last group at exactly the next SID.
     cache = reader._group_hits
     key = (low, high, tuple(term for term, _, _ in rows))
+    exact = low == 0
     if key in cache:
         hits, complete = cache[key]
         cache.move_to_end(key)
@@ -303,11 +304,18 @@ def _confirmed(reader, rows, low, high, block_cache=None):
             cache.popitem(last=False)
         hits = array("I")
         cache[key] = (hits, False)
-    for sid in _later(reader, rows, low, high, block_cache):
-        if len(hits) < 1024:
+    if exact:
+        # The initial range contains exact postings for every term. Always
+        # decode full driver chunks on resume, even for a short first page.
+        ids = intersect([row[1] for row in rows], reader._dctx_postings, low, high, 4096)
+    else:
+        ids = _later(reader, rows, low, high, block_cache)
+    for sid in ids:
+        if len(hits) < 1024 and (not hits or sid > hits[-1]):
             hits.append(sid)
         yield sid
-    if len(hits) < 1024:
+    # Another iterator may have evicted this entry while it was suspended.
+    if len(hits) < 1024 and key in cache and cache[key][0] is hits:
         cache[key] = (hits, True)
 
 
@@ -326,8 +334,9 @@ def matching_ids(reader, looked_up, limit, block_cache=None):
                 rows[i] = (term, _membership(head, reader._dctx_postings), tail, shift, cut)
     low = 0
     for end in (*cuts, stop):
-        if low == 0:
-            yield from intersect([r[1] for r in rows], reader._dctx_postings, low, end - 1, limit)
+        if low == 0 and len(rows) == 1:
+            # Single terms can stop decoding inside a posting chunk.
+            yield from intersect([rows[0][1]], reader._dctx_postings, low, end - 1, limit)
         else:
             active = [
                 (term, tail, shift) if tail is not None and low >= cut else (term, head, 0)

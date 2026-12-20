@@ -210,3 +210,92 @@ def test_linked_header_source_changes_and_fallback(phrase_codec):
     rows[1] = (42, 1, 430, "京")
     head, _ = split_block(pack_block(rows, works))
     assert phrase_codec.pack_linked(model, b"\x05" + head) is None
+
+
+def test_linked_short_block_falls_back(phrase_codec):
+    from manabi_sentence_db.compact_codec import pack_block
+    from manabi_sentence_db.pack_phrases import split_block
+
+    model = phrase_codec.gap_load(struct.pack("<32H", *range(128, 4097, 128)) * 32)
+    head, _ = split_block(pack_block([(0, 0, 1, "本")], [10]))
+    for encode in (phrase_codec.pack_linked, phrase_codec.header_events):
+        assert encode(model, b"\0" + head) is None
+        with pytest.raises(ValueError):
+            encode(model, b"\0\x20")
+
+
+@pytest.mark.parametrize(("field", "low_byte"), [("ordinal", 11), ("work", 13)])
+def test_linked_gap_stops_before_reserved_value(phrase_codec, field, low_byte):
+    from manabi_sentence_db.compact_codec import pack_block
+    from manabi_sentence_db.pack_phrases import split_block
+
+    model = phrase_codec.gap_load(struct.pack("<32H", *range(128, 4097, 128)) * 32)
+    rows = [(0, 0, i if field == "ordinal" else 0, "本") for i in range(32)]
+    works = [0] * 32 if field == "ordinal" else list(range(32))
+    if field == "ordinal":
+        rows[-1] = (0, 0, 2**32 - 2, "本")
+    else:
+        works[-1] = 2**32 - 2
+    head, _ = split_block(pack_block(rows, works))
+    frame = bytes(5) + phrase_codec.pack_linked(model, b"\0" + head)
+    assert phrase_codec.unpack_linked(model, frame) == head
+    # With uniform probabilities, this is the low bit of the last gap.
+    # Raising it by one would reconstruct the wide-column sentinel.
+    bad = bytearray(frame)
+    bad[low_byte] ^= 1
+    with pytest.raises(ValueError):
+        phrase_codec.unpack_linked(model, bytes(bad))
+
+
+def test_exact_intersections_cache_partial_pages_and_survive_eviction(monkeypatch):
+    from collections import OrderedDict
+    from itertools import islice
+    from types import SimpleNamespace
+
+    import zstandard
+
+    from manabi_sentence_db import grouped_index
+    from manabi_sentence_db.compact_database import _pack_posting_blob
+
+    reader = SimpleNamespace(
+        summary={"counts": {"sentences": 24000}},
+        _group_hits=OrderedDict(),
+        _dctx_postings=zstandard.ZstdDecompressor(),
+    )
+    even, third = [
+        _pack_posting_blob(list(range(0, 24000, step)), zstandard.ZstdCompressor())
+        for step in (2, 3)
+    ]
+    scans = []
+    original = grouped_index.intersect
+
+    def scan(rows, decoder, low, high, limit):
+        scans.append(low)
+        yield from original(rows, decoder, low, high, limit)
+
+    monkeypatch.setattr(grouped_index, "intersect", scan)
+
+    def matches(term):
+        rows = [(8000, term, third), (12000, "日本", even)]
+        return grouped_index.matching_ids(reader, rows, 3)
+
+    expected = list(range(0, 24000, 6))
+    first = matches("東京")
+    assert list(islice(first, 3)) == expected[:3]
+    assert list(islice(matches("東京"), 3)) == expected[:3]
+    assert scans == [0]
+    assert list(islice(matches("東京"), 8)) == expected[:8]
+    assert scans == [0, 13]
+    assert list(first) == expected[3:]
+    assert list(matches("東京")) == expected
+    assert scans[-1] == expected[1023] + 1
+    assert len(next(iter(reader._group_hits.values()))[0]) == 1024
+
+    # Finishing a suspended, evicted scan must not grow the cache.
+    short = [(1, "京都", b"\0\x06"), (12000, "日本", even)]
+    suspended = grouped_index.matching_ids(reader, short, 3)
+    assert next(suspended) == 6
+    for i in range(16):
+        assert next(matches(str(i))) == 0
+    assert list(suspended) == []
+    assert len(reader._group_hits) == 16

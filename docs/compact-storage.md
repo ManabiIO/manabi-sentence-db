@@ -41,6 +41,55 @@ for rollback. This work leaves the deployment unchanged.
 | All other pages, including the lock-byte page | 1,192.92 | 1,192.92 |
 | **Total** | **2,917.34** | **2,829.35** |
 
+### V10 reader follow-up
+
+This is a reader-only update to the original v10 commit `f4191de`. The
+database, schema and SHA-256 above are unchanged. Rebuild the extension
+in a fresh directory. The existing index cache now also holds the first
+exact intersections for multi-term queries. Both exact and grouped
+results share the same 16 entries, each capped at 1,024 four-byte IDs.
+Each query still applies its own filters, ranking and page limits.
+Single terms retain their short streaming reads.
+
+The native reader now uses a fixed 587-byte buffer to reconstruct a header.
+Short final blocks fall back to the original encoding. Linked headers
+reject gaps that reconstruct the reserved wide-column value. Comparing
+the old and new readers byte for byte matched all 1,903,289 linked and
+5,232 stream headers in v10 and 1,681,707 stream headers in v9 pairs.
+
+The following comparison used 500 alternating pairs for each workload on
+the same v10 database. The first query uses empty reader caches. Repeat
+runs issue the same query again on that reader. The times exclude opening
+the database. The original and updated readers returned identical results.
+
+| Workload | Fresh p50, original → updated (ms) | Fresh p95 | Repeat p50 | Repeat p95 |
+| --- | ---: | ---: | ---: | ---: |
+| common_term | 1.572 → 1.578 | 2.328 → 2.217 | 0.218 → 0.223 | 0.353 → 0.386 |
+| multiple_terms | 2.257 → 2.263 | 3.135 → 3.228 | 0.583 → 0.305 | 0.897 → 0.492 |
+| filtered | 4.034 → 4.004 | 5.274 → 5.150 | 1.812 → 0.341 | 2.354 → 0.517 |
+| common_translation | 2.289 → 2.279 | 3.074 → 3.017 | 1.022 → 0.250 | 1.575 → 0.376 |
+| mixed_language | 0.957 → 0.971 | 1.472 → 1.372 | 0.264 → 0.123 | 0.424 → 0.248 |
+
+In a separate 50-pair run across all 19 workloads, median fresh latency
+improved for 16. Fetching 20 primary citations by ID took 1.011 → 0.966 ms.
+This covers the SQLite portion of I+1 retrieval. We also compared 232
+searches while varying pages, sort order, translations and exclusions
+on persistent readers. All responses matched.
+
+Two separate process runs per version measured peak RSS of 81.9–85.5 MB
+before and 81.0–81.6 MB after for one reader. Eight readers peaked at
+140.0–141.3 MB before and 140.0–141.1 MB after. Concurrent wall p95 rose
+from 344.7 to 396.2 ms in one pair and 426.2 to 457.1 ms in the other.
+The shared host varied in load. Each thread ran six rounds of 16 searches
+and 500 random primary citations per round.
+
+A follow-up kept both versions open in one process and alternated
+their order each round, synchronizing eight threads at each switch.
+Each version saw identical queries and citation IDs in each of ten
+rounds. Across 1,280 searches per version, wall p50 was
+84.8 → 77.7 ms, p95 was 381.6 → 363.4 ms and p99 was 802.5 → 1,007.1 ms.
+The concurrent measurements do not establish a general latency improvement.
+
 ### Reproduce v10
 
 Start with the v9 pairs file and use fresh output paths. Training reuses
@@ -70,7 +119,7 @@ citation blocks, 248,647 translation records, sources, licenses and retained
 metadata. Lean v6 parity checks also matched on 3,000 random reads, 6,000
 rare keys, 750 searches, 200 deeper pages and 14 broad queries.
 
-### V10 serving measurements
+### Original v10 serving measurements
 
 Three fresh processes each ran 16 queries and 7,100 random citation reads.
 Peak memory including Python was 80.8, 84.0 and 84.8 MB. Eight threads

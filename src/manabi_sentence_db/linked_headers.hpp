@@ -4,10 +4,13 @@
 namespace linked {
 template <bool train>
 PyObject *pack(const Gaps &model, const Byte *p, size_t n) {
-    check(n >= 140 && p[0] < 6);
+    check(n >= 2 && p[0] < 6);
+    if (p[1] != 32)
+        Py_RETURN_NONE;
+    check(n >= 140);
     const U base = 5 * *p++;
     --n;
-    if (p[0] != 32 || word(p + 4) || word(p + 6) || p[8])
+    if (word(p + 4) || word(p + 6) || p[8])
         Py_RETURN_NONE;
     const Byte *ord = p + 73;
     check(!ord[0] || n >= 363);
@@ -62,12 +65,14 @@ PyObject *unpack(const Gaps &model, const Byte *p, size_t n) {
     check(n >= 9 && p[4] < 6);
     U base = 5 * p[4], works[32]{}, ord[32];
     Reader r(model, p + 5, n - 5);
-    std::vector<Byte> out(73);
+    Header out{};
     out[0] = 32;
-    std::copy_n(p + 1, 3, out.begin() + 1);
+    std::copy_n(p + 1, 3, out + 1);
     out[9] = p[0];
     out[41] = r.symbol(31);
     ord[0] = r.number(base + 4);
+    // UINT32_MAX denotes a wide-column fallback in read_column. A
+    // reconstructed gap must leave room for the implicit increment.
     for (U i = 1; i < 32; ++i) {
         U linked = (out[40 + i] >> 1) & 1;
         U symbol = r.symbol(base + linked);
@@ -76,19 +81,17 @@ PyObject *unpack(const Gaps &model, const Byte *p, size_t n) {
         out[9 + i] = out[8 + i];
         if (symbol >= 16) {
             U gap = r.number(base + 2), change = r.number(30);
-            check(!linked && gap < UINT32_MAX - works[i] && change < 256);
+            check(!linked && gap < UINT32_MAX - 1 - works[i] && change < 256);
             works[i] += gap + 1;
             out[9 + i] += change;
             ord[i] = r.number(base + 4);
         } else {
             U gap = linked ? 0 : r.number(base + 3);
-            check(gap < UINT32_MAX - ord[i - 1]);
+            check(gap < UINT32_MAX - 1 - ord[i - 1]);
             ord[i] = ord[i - 1] + gap + 1;
         }
     }
     r.finish();
-    write_column(out, ord);
-    write_column(out, works);
-    return PyBytes_FromStringAndSize((char *)out.data(), out.size());
+    return finish_header(out, ord, works);
 }
 } // namespace linked
