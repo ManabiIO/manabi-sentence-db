@@ -1,4 +1,4 @@
-"""Repack an immutable zstd-postings bundle by one generation (v2 through v8)."""
+"""Repack an immutable zstd-postings bundle (v2 through v9)."""
 
 from __future__ import annotations
 
@@ -233,7 +233,12 @@ def _prepare_output(db, reader, version, *, lean=False):
     db.execute("ATTACH DATABASE ? AS old", (reader.path.as_uri() + "?mode=ro&immutable=1",))
     db.execute("CREATE TABLE licenses AS SELECT * FROM old.licenses")
     db.execute("CREATE TABLE sources AS SELECT * FROM old.sources")
-    if lean:
+    if lean and version == LOCAL_VERSION:
+        db.execute(
+            "INSERT INTO meta SELECT * FROM old.meta WHERE k NOT GLOB 'zdict_text.*' "
+            "AND k NOT IN ('zdict_keys','zdict_term_blocks')"
+        )
+    elif lean:
         db.execute(
             "INSERT INTO meta SELECT * FROM old.meta WHERE k NOT GLOB 'zdict_text.*' "
             "AND k NOT GLOB 'zdict_work_blocks.*'"
@@ -303,8 +308,9 @@ def repack(
     lean: bool = False,
     grouped: bool = False,
     local_phrases: bool = False,
+    phrase_pairs: bool = False,
 ) -> dict:
-    if sum((refine, phrases, streams, resident, lean, grouped, local_phrases)) > 1:
+    if sum((refine, phrases, streams, resident, lean, grouped, local_phrases, phrase_pairs)) > 1:
         raise DataError("Choose one conversion per invocation")
     if workers < 1 or not 1 <= level <= 19:
         raise DataError("Expected positive worker count and compression level 1–19")
@@ -319,7 +325,14 @@ def repack(
             CompactCorpusReader(source, preload_index=False) as reader,
             closing(sqlite3.connect(stage.as_uri(), uri=True)) as db,
         ):
-            if local_phrases:
+            if phrase_pairs:
+                if reader.summary.get("schema_version") != LOCAL_VERSION:
+                    raise DataError("Pair training requires compact-serving-v9")
+                from .phrase_pairs import write_pairs
+
+                _prepare_output(db, reader, LOCAL_VERSION)
+                write_pairs(db, reader, workers)
+            elif local_phrases:
                 if reader.summary.get("schema_version") != GROUPED_VERSION:
                     raise DataError("Local phrase conversion requires compact-serving-v8")
                 from .local_phrases import write_local
@@ -331,6 +344,11 @@ def repack(
                     raise DataError("Grouped conversion requires compact-serving-v6")
                 _prepare_output(db, reader, GROUPED_VERSION)
                 write_grouped(db, reader, workers)
+            elif lean and reader.summary.get("schema_version") == LOCAL_VERSION:
+                from .lean_compact import write_lean_local
+
+                _prepare_output(db, reader, LOCAL_VERSION, lean=True)
+                write_lean_local(db, reader, workers, level)
             elif lean:
                 if reader.summary.get("schema_version") != STREAM_VERSION:
                     raise DataError("Lean conversion requires compact-serving-v6")
@@ -393,12 +411,15 @@ def main():
         "--resident", action="store_true", help="Convert v6 to v7 with in-memory frequent postings"
     )
     parser.add_argument(
-        "--lean", action="store_true", help="Resize v6 dictionaries and keep search on disk"
+        "--lean", action="store_true", help="Resize v6 or v9 dictionaries and keep search on disk"
     )
     parser.add_argument(
         "--grouped", action="store_true", help="Convert v6 to disk-backed v8 group postings"
     )
     parser.add_argument("--local-phrases", action="store_true", help="Convert v8 to disk-backed v9")
+    parser.add_argument(
+        "--phrase-pairs", action="store_true", help="Mine source-specific phrase pairs in v9"
+    )
     args = parser.parse_args()
     print(json.dumps(repack(**vars(args)), indent=2))
 

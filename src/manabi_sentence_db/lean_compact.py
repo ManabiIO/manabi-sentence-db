@@ -1,4 +1,4 @@
-"""Resize v6 source dictionaries for the blocks still using them after phrase coding."""
+"""Resize v6 and v9 source dictionaries for the blocks still using them after phrase coding."""
 
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
@@ -99,5 +99,35 @@ def write_lean(db, reader, workers, level):
     for table, column in (("text_blocks", "zdict_text"), ("work_blocks", "zdict_work_blocks")):
         _rewrite(db, reader, table, column, workers, level)
     for table in ("occurrence_blocks", "translations", "term_blocks", "hot_postings"):
+        db.execute(f"INSERT INTO {table} SELECT * FROM old.{table} ORDER BY rowid")
+    db.commit()
+
+
+def _plain_terms(reader, level):
+    """Retire shared dictionaries used by only the few non-location blocks."""
+    from .compact_terms import _HEADER
+
+    encode = zstandard.ZstdCompressor(level=level).compress
+    decoder = reader._dctx_terms
+    for key, blob in reader.conn.execute("SELECT * FROM term_blocks ORDER BY rowid"):
+        if blob[0] > 128:
+            yield key, blob
+            continue
+        if blob[0]:
+            count, size = _HEADER.unpack_from(blob)
+            names = encode(decoder.keys.decompress(blob[3 : 3 + size]))
+            if len(names) <= 65535:
+                yield key, _HEADER.pack(count, len(names)) + names + blob[3 + size :]
+                continue
+        yield key, b"\0" + encode(decoder.decompress(blob))
+
+
+def write_lean_local(db, reader, workers, level):
+    from .grouped_index import write_fences
+
+    _rewrite(db, reader, "text_blocks", "zdict_text", workers, level)
+    db.executemany("INSERT INTO term_blocks VALUES (?,?)", _plain_terms(reader, level))
+    write_fences(db)
+    for table in ("work_blocks", "occurrence_blocks", "hot_postings", "translations"):
         db.execute(f"INSERT INTO {table} SELECT * FROM old.{table} ORDER BY rowid")
     db.commit()

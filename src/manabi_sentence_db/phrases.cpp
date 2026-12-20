@@ -19,7 +19,7 @@
 namespace {
 using Byte = unsigned char;
 using U = uint32_t;
-constexpr U prefix = 14, maxbits = 23, mask = (1u << maxbits) - 1;
+constexpr U prefix = 11, maxbits = 23, mask = (1u << maxbits) - 1;
 constexpr auto name = "manabi.phrases.1";
 void check(bool valid) {
     if (!valid)
@@ -118,7 +118,7 @@ struct Book {
             if (entry.size)
                 entries += 1u << (maxbits - prefix - (entry.size - 1));
         table.reserve(entries);
-        strings.reserve(pool_bytes);
+        strings.reserve(pool_bytes + 16);
         base = 0;
         U id = 0;
         while (n) {
@@ -165,6 +165,8 @@ struct Book {
             n -= length;
             base += width;
         }
+        // Permit a wide load for the last short expansion in the pool.
+        strings.resize(strings.size() + 16);
         check(base == mask + 1 && escapes == 1);
         for (auto code : copies)
             check(bool(code.bits) == bool(copies[0].bits));
@@ -354,8 +356,13 @@ struct Book {
                 auto from = dst - 2 * distance;
                 bytes -= length * 2;
                 // Forward copies may overlap, including a run of one unit.
-                for (U j = 0; j < length * 2; ++j)
-                    *dst++ = *from++;
+                if (length <= distance) {
+                    std::memcpy(dst, from, length * 2);
+                    dst += length * 2;
+                } else {
+                    for (U j = 0; j < length * 2; ++j)
+                        *dst++ = *from++;
+                }
             } else {
                 check(e.size <= bytes);
                 if (e.size <= 6) {
@@ -365,6 +372,8 @@ struct Book {
                         std::memcpy(dst, &e, 8);
                     else
                         std::memcpy(dst, &e, e.size);
+                } else if (e.size <= 16 && bytes >= 16) {
+                    std::memcpy(dst, strings.data() + e.offset, 16);
                 } else
                     std::memcpy(dst, strings.data() + e.offset, e.size);
                 dst += e.size;

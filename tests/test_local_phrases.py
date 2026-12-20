@@ -97,3 +97,52 @@ def test_v9_roundtrip(tmp_path, phrase_codec):
             assert new.get_sentence(sid) == old.get_sentence(sid)
         for query in ("パン", "パン en:bread", "新しい", "パン -メロンパン", "星雲"):
             assert new.search_with_meta(query) == old.search_with_meta(query)
+
+    paired = tmp_path / "v9-pairs"
+    lean = tmp_path / "v9-lean"
+    with pytest.raises(DataError, match="compact-serving-v9"):
+        repack(paths[8], paired, phrase_pairs=True)
+    repack(paths[9], paired, workers=2, phrase_pairs=True)
+    repack(paired, lean, workers=2, lean=True)
+    with CompactCorpusReader(paths[9]) as old, CompactCorpusReader(lean) as new:
+        assert old.summary == new.summary
+        assert "zdict_keys" not in new._models
+        assert "zdict_term_blocks" not in new._models
+        assert not new.conn.execute(
+            "SELECT 1 FROM text_blocks WHERE substr(zblob,1,1)=x'FF'"
+        ).fetchone()
+        for sid in range(old.summary["counts"]["sentences"]):
+            assert new.get_sentence(sid) == old.get_sentence(sid)
+        for query in ("パン", "パン en:bread", "新しい", "パン -メロンパン", "星雲"):
+            assert new.search_with_meta(query) == old.search_with_meta(query)
+
+
+def test_pair_training_reparses_and_keeps_literals(phrase_codec):
+    from manabi_sentence_db.phrase_pairs import _refit
+
+    symbols = {ch.encode("utf-16le"): 10 for ch in "東京大阪京都神戸横浜福岡"}
+    original = codes({**symbols, b"": 1})
+    texts = [
+        word.encode("utf-16le") for word in ("東京", "大阪", "京都", "神戸", "横浜", "福岡")
+    ] * 12
+    fitted = _refit(original, texts, 2)
+    assert fitted == _refit(original, texts, 1)
+    vocabulary = dict(_vocabulary(fitted))
+    assert "東京".encode("utf-16le") in vocabulary
+    assert symbols.keys() <= vocabulary.keys()
+    assert b"" in vocabulary
+    assert _refit(original, [], 1) == original
+
+
+def test_pooled_phrases_and_short_tails(phrase_codec):
+    words = ["四字熟語", "ひらがなです", "日本語の長い文例", "もっと長い文例です"]
+    phrases = [w.encode("utf-16le") for w in words]
+    book = codes({**dict.fromkeys(phrases, 100), b"": 1})
+    encoder, decoder = phrase_codec.load(book, True), phrase_codec.load(book)
+    for word in phrases:
+        for tail in (b"", b"x\0", phrases[-1]):
+            raw = word + tail
+            data = phrase_codec.encode(encoder, raw)[2:]
+            assert phrase_codec.decode(decoder, data) == raw
+            with pytest.raises(ValueError):
+                phrase_codec.decode(decoder, data[:-1])

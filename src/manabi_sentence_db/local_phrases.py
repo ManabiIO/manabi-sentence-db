@@ -12,7 +12,7 @@ from .serialization import DataError
 from .stream_codec import StreamDecoder, _short_groups
 
 
-def write_text(db, reader, workers, routing, books):
+def write_text(db, reader, workers, routing, books, *, retire_legacy=False):
     import _manabi_phrases as codec
 
     # Store each decoder separately to avoid inflating all codebooks at
@@ -45,7 +45,12 @@ def write_text(db, reader, workers, routing, books):
                 short = _short_groups(codec.encode(book, text))
                 if short:
                     if original[0] == 254:
-                        prefix = original[: 2 + original[1]]
+                        end = (
+                            2 + original[1]
+                            if original[1]
+                            else 5 + int.from_bytes(original[3:5], "little")
+                        )
+                        prefix = original[:end]
                     else:
                         packed = codec.pack_header(state.old.model, head)
                         if packed is not None and len(packed) < 252:
@@ -60,7 +65,9 @@ def write_text(db, reader, workers, routing, books):
                         result = prefix + short
             # A full old stream can exceed the 12-bit restart directory
             # under a new book. Never interpret it using the wrong decoder.
-            if result is original and original[0] == 254:
+            if result is original and (
+                original[0] == 254 or (retire_legacy and original[0] == 255)
+            ):
                 result = b"\0" + zstandard.compress(raw, 12)
             out.append((key, result))
         return out
@@ -71,6 +78,12 @@ def write_text(db, reader, workers, routing, books):
         while wave := list(islice(batches, workers * 3)):
             for rows in pool.map(batch, wave):
                 db.executemany("INSERT INTO text_blocks VALUES (?,?)", rows)
+    if retire_legacy:
+        # No v5 frames remain. Keep a minimal valid book for older v9 readers.
+        from .pack_phrases import codes
+
+        minimal = codes({b"": 1, b"\n\0": 1})
+        db.execute("UPDATE meta SET v=? WHERE k='phrase_book'", (zstandard.compress(minimal),))
     db.commit()
 
 

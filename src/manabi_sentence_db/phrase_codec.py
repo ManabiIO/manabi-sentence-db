@@ -14,10 +14,8 @@ from .work_templates import restore, talk_row
 PHRASE_VERSION = "compact-serving-v5"
 
 
-def _load_source_books(codec, data):
-    if not hasattr(codec, "unpack_citations"):
-        raise DataError("Rebuild the native codec for compact-serving-v9")
-    if len(data) < 259:
+def source_frames(data):
+    if len(data) < 259 or not data.startswith(b"\0M9"):
         raise DataError("Truncated source directory")
     routing = data[3:259]
     pos = 259
@@ -29,12 +27,26 @@ def _load_source_books(codec, data):
         pos += 4
         if not n or pos + n > len(data):
             raise DataError("Truncated source book")
-        raw = zstandard.decompress(data[pos : pos + n])
-        books.append((codec.decode, codec.load(raw)))
-        del raw
+        books.append(data[pos : pos + n])
         pos += n
     if max(routing) >= len(books):
         raise DataError("Unknown source book")
+    return routing, books
+
+
+def _load_source_books(codec, data):
+    if not hasattr(codec, "unpack_citations"):
+        raise DataError("Rebuild the native codec for compact-serving-v9")
+    routing, frames = source_frames(data)
+    del data
+    # Inflate the largest frames first, freeing each compressed input before
+    # allocating its lookup table. Routing still uses the original indices.
+    books = [None] * len(frames)
+    for i in sorted(range(len(frames)), key=lambda j: len(frames[j]), reverse=True):
+        raw = zstandard.decompress(frames[i])
+        frames[i] = None
+        books[i] = (codec.decode, codec.load(raw))
+        del raw
     return tuple(books[i] for i in routing)
 
 

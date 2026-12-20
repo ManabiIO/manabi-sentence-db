@@ -281,6 +281,9 @@ def _compare_posting(a, b, old, new):
 
 def _verify_local(a, b, workers):
     blocks = (a.summary["counts"]["sentences"] + TEXT_BLOCK_SIZE - 1) // TEXT_BLOCK_SIZE
+    for reader in (a, b):
+        if reader.conn.execute("SELECT count(*) FROM text_blocks").fetchone()[0] != blocks:
+            raise DataError("Unexpected text block count")
     span = (blocks + workers - 1) // workers
     tasks = [(a.path, b.path, lo, min(lo + span, blocks)) for lo in range(0, blocks, span)]
     with ProcessPoolExecutor(workers) as pool:
@@ -293,6 +296,8 @@ def _verify_local(a, b, workers):
 
 
 def _compare_local_tables(a, b):
+    repacked = a.summary["schema_version"] == LOCAL_VERSION
+
     def work(reader, blob):
         raw = reader._dctx_work.decompress(blob)
         if blob[0] < 128:
@@ -311,7 +316,14 @@ def _compare_local_tables(a, b):
         "hot_postings",
     ):
         sql = f"SELECT * FROM {table} ORDER BY rowid"
-        if table == "meta":
+        if table == "meta" and repacked:
+            # The two v9 repacks may change only text books and dictionaries.
+            # Every affected payload is decoded and compared separately.
+            sql = (
+                "SELECT * FROM meta WHERE k NOT IN ('phrase_book','stream_book',"
+                "'zdict_keys','zdict_term_blocks') AND k NOT GLOB 'zdict_text.*' ORDER BY k"
+            )
+        elif table == "meta":
             sql = (
                 "SELECT * FROM meta WHERE k NOT IN ('summary_json','schema_version',"
                 "'citation_model','stream_book','gap_model') ORDER BY k"
@@ -322,7 +334,16 @@ def _compare_local_tables(a, b):
             sql = "SELECT * FROM hot_postings ORDER BY term"
         rows = 0
         for left, right in zip(a.conn.execute(sql), b.conn.execute(sql), strict=True):
-            if table == "hot_postings":
+            if repacked:
+                if table == "term_blocks" and left[1][0] <= 128:
+                    equal = (
+                        left[0] == right[0]
+                        and right[1][0] <= 128
+                        and a._dctx_terms.decompress(left[1]) == b._dctx_terms.decompress(right[1])
+                    )
+                else:
+                    equal = left == right
+            elif table == "hot_postings":
                 equal = left[:2] == right[:2] and _compare_posting(a, b, left[2], right[2])
             elif table == "occurrence_blocks":
                 equal = left[0] == right[0] and a._occurrence_block(left[1]) == b._occurrence_block(
@@ -345,8 +366,11 @@ def verify(before, after, workers):
         if b._refined:
             expected["work_block_size"] = REFINED_WORK_SIZE
         if version == LOCAL_VERSION:
-            if a.summary["schema_version"] != GROUPED_VERSION or expected != b.summary:
-                raise DataError("Expected v9 and its matching v8 input")
+            if (
+                a.summary["schema_version"] not in (GROUPED_VERSION, LOCAL_VERSION)
+                or expected != b.summary
+            ):
+                raise DataError("Expected v9 and its matching v8 or v9 input")
             _verify_local(a, b, workers)
             return
         if version == GROUPED_VERSION:

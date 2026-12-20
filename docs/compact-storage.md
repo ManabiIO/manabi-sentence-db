@@ -1,10 +1,152 @@
 # Compact sentence storage
 
-The smallest disk-backed generation is **v9**. It retains all 61,196,048
-sentences in **2,985,328,640 bytes** (2.985 GB or 2.780 GiB). This saves
-**54.77%** against the 6,599,606,272-byte original and **231,407,616 bytes**
-against [v8](#v8-disk-backed-search). The SQLite file is self-contained.
-The native decoder is shared application code. Keep mapping off, the default.
+The smallest verified file retains **61,196,048 sentences in 2,917,335,040 bytes**
+(2.917 GB or 2.717 GiB). This saves **55.80%** against the 6,599,606,272-byte
+original and **67,993,600 bytes** against the first v9 build. The SQLite file
+is self-contained. Use the native decoder with mapping off, the default.
+
+## V9 with refitted phrase pairs
+
+The file is `manabi-contemporary-learner-k80-en.v9-pairs.sqlite3`.
+SHA-256 is `4594292a0592a22474ebb558c7d29153c2b493dd4781496c6f48d07be8519d8c`.
+It retains schema 109 and works with the original v9 reader. Keep the
+previous file available during rollout. No deployment switch is included.
+
+| SQLite component | First v9 MB | Repacked v9 MB |
+| --- | ---: | ---: |
+| Text and primary work references | 1,778.42 | 1,713.50 |
+| Rare postings | 268.34 | 269.91 |
+| Models and metadata | 15.56 | 10.91 |
+| All other pages | 923.01 | 923.01 |
+| **Total** | **2,985.33** | **2,917.34** |
+
+[OnPair](https://arxiv.org/abs/2508.02280) motivated testing learned
+substrings for independent short records. [OptFSST](https://arxiv.org/abs/2607.11271)
+also discusses fast string decoding. The measured results here use our
+existing canonical Huffman format. Neither paper benchmarks this corpus.
+
+* Sample the same 105,000 blocks as v9, holding out every tenth block.
+  Within each source family, count adjacent phrase IDs. A saturating
+  counter table screens out infrequent pairs before exact counting.
+  Rank the candidates by estimated bit savings, then parse the training
+  data again. Only phrases actually selected by the second parse earn
+  weight in the final tables. The refit reproduced all four experimental
+  books byte for byte. Training alone peaked at 883 MB on the build host.
+* The four books saved an estimated 64 MB of encoded text on the held-out
+  sample extrapolated to the corpus. The full first stage produced
+  2,920,185,856 bytes. All 46 remaining v5 frames were transcoded so
+  the old reader needs only a minimal fallback table. Mixed-source headers
+  retain their variable-length prefix. Restarts remain eight rows apart.
+* A second pass shrinks the largest remaining Zstandard text dictionary
+  from 3 MiB to 128 KiB. Only 7,360 rare-term blocks still needed a
+  spelling dictionary or a legacy frame. Recompressing those without
+  shared dictionaries costs 1.57 MB of pages and retires 2.81 MB of
+  dictionaries. The index resolution, skip ranges and ranking are unchanged.
+* The reader loads the largest compressed books first. Its primary
+  lookup table has 2,048 entries per book. Short expansions use padded
+  loads and bounded stores, with forward copies for overlapping matches.
+
+### Build and verify the smaller v9 file
+
+Use fresh output paths and allow space for both stages. Start with
+[the first v9 file](#v9-source-specific-compression).
+
+```sh
+native="$PWD/build/compact-v9-pairs"
+uv run --locked python -m manabi_sentence_db.build_phrase_codec "$native"
+export PYTHONPATH="$native${PYTHONPATH:+:$PYTHONPATH}"
+stem=data/research/serving-compact-20261216/manabi-contemporary-learner-k80-en
+before="$stem.v9.sqlite3"
+stage="$stem.v9-refit.sqlite3"
+target="$stem.v9-pairs.sqlite3"
+uv run --locked python -m manabi_sentence_db.repack_compact "$before" "$stage" --phrase-pairs --workers 7
+uv run --locked python -m manabi_sentence_db.repack_compact "$stage" "$target" --lean --workers 5 --level 15
+uv run --locked python benchmarks/verify_compact_storage.py "$before" "$target" --workers 6
+uv run --locked python benchmarks/compact_storage.py --baseline "$before" --candidate "$target" --rounds 50
+uv run --locked python benchmarks/compact_memory.py "$target"
+uv run --locked python benchmarks/compact_memory.py "$target" --readers 8 --rounds 12 --citations 500
+```
+
+The audit compared every decoded sentence and its provenance, all 300,756
+rare blocks, 18,798 fences, 239,800 frequent lists, 440,663 work blocks,
+375,709 additional citation blocks, 248,647 translation rows, sources,
+licenses and preserved metadata. SQLite integrity and 3,000 sampled reads
+passed. Comparisons with lean v6 matched on 3,000 random reads, 6,000 rare
+keys, 750 searches, 200 deeper pages and 14 broad queries. The archived v9
+reader also matched the new reader on 16 searches and 1,000 random reads
+using the new file.
+
+### Repacked v9 serving measurements
+
+Three fresh processes running 16 queries and 7,100 random primary citation
+reads peaked at 82.8, 83.0 and 85.4 MB including Python. Eight readers in
+one process peaked at 141.1 MB. Previous v9 measurements were 84.3 MB
+for the median single reader and 145.9 MB for eight. Median open time
+was 128.2 ms, up from 107.9 ms in the earlier run. These are separate runs
+on a shared Mac, excluding the external filesystem cache. During twelve
+rounds of 16 queries and 500 random citation reads per thread, eight-thread
+RSS went from 141.6 to 142.6 MB. Search wall p50/p95 was 51.5/248.3 ms.
+
+Across 50 alternating pairs per workload, every response matched. Against
+the original v2 all 19 queries and read batches improved in both wall and
+CPU p50 and p95 with fresh and repeated readers. Against the first v9,
+fresh wall medians improved in 13 of 19 and CPU medians in 16 of 19.
+Repeated wall medians improved in 8 of 19. In particular the filtered
+query's fresh wall p95 rose from 13.2 to 19.8 ms, even as median CPU was
+essentially unchanged at 4.98 ms. Host load varied substantially.
+
+The comparison used archived baseline readers with their own native
+extensions where applicable. It excluded open time and preceded the final
+change to book loading order. The CLI above uses the current reader on both
+sides. A separate 1,000-pair check after the load-order change measured a
+20-result primary citation page against the first v9. Fresh wall p50 fell
+from 1.316 to 1.258 ms and p95 from 3.663 to 3.427 ms. P99 rose from
+5.764 to 5.881 ms. This measures SQLite hydration for existing IDs.
+The separate I+1 vocabulary index and end-to-end API are outside this test.
+
+| Workload | Fresh p50, v2 → repacked v9 (ms) | Fresh p95 | Repeat p50 | Repeat p95 |
+| --- | ---: | ---: | ---: | ---: |
+| japanese | 3.663 → 2.231 | 14.203 → 7.027 | 1.084 → 0.309 | 4.549 → 0.987 |
+| common_term | 5.663 → 2.096 | 15.207 → 6.115 | 3.680 → 0.284 | 9.403 → 0.971 |
+| source | 15.657 → 3.573 | 52.331 → 13.988 | 10.952 → 0.989 | 41.124 → 3.055 |
+| rare | 4.058 → 2.552 | 18.128 → 8.946 | 0.729 → 0.288 | 1.854 → 0.814 |
+| cold_term | 4.601 → 2.882 | 13.320 → 6.565 | 0.469 → 0.261 | 0.884 → 0.719 |
+| common_translation | 19.006 → 3.040 | 58.822 → 7.839 | 16.310 → 1.282 | 33.428 → 3.551 |
+| japanese_inflection | 5.375 → 3.070 | 13.519 → 8.309 | 1.100 → 0.469 | 3.642 → 1.306 |
+| english_phrase | 9.003 → 2.046 | 24.633 → 8.704 | 7.200 → 0.677 | 23.827 → 1.951 |
+| filtered | 27.057 → 5.391 | 64.563 → 13.554 | 20.088 → 2.420 | 46.974 → 6.216 |
+| paging | 16.953 → 8.305 | 39.906 → 14.483 | 4.406 → 1.504 | 10.852 → 3.649 |
+| multiple_terms | 8.693 → 2.905 | 22.839 → 9.139 | 5.356 → 0.706 | 12.749 → 1.494 |
+| exclusion | 3.227 → 2.032 | 13.632 → 9.275 | 1.103 → 0.386 | 2.495 → 1.028 |
+| mixed_language | 6.901 → 1.186 | 12.308 → 5.942 | 5.712 → 0.340 | 14.864 → 0.571 |
+| three_terms | 265.478 → 45.657 | 698.298 → 89.207 | 273.063 → 0.775 | 1763.838 → 2.862 |
+| deep_intersection | 68.112 → 41.428 | 259.557 → 146.652 | 33.283 → 2.092 | 201.604 → 4.976 |
+| mixed_group_sizes | 9.833 → 6.433 | 42.530 → 15.684 | 5.223 → 0.591 | 16.431 → 1.204 |
+| scattered_reads | 10.937 → 5.312 | 38.344 → 18.116 | 2.277 → 0.514 | 7.152 → 1.682 |
+| primary_citation_hydration | 1.862 → 1.205 | 5.539 → 4.543 | 0.259 → 0.069 | 0.669 → 0.181 |
+| scattered_100_citations | 14.470 → 7.141 | 49.201 → 15.736 | 1.773 → 0.376 | 6.339 → 0.867 |
+
+| Workload | Fresh p50, v9 → repacked v9 (ms) | Fresh p95 | Repeat p50 | Repeat p95 |
+| --- | ---: | ---: | ---: | ---: |
+| japanese | 2.400 → 1.986 | 5.111 → 4.693 | 0.300 → 0.270 | 1.031 → 0.842 |
+| common_term | 2.096 → 2.172 | 5.567 → 4.328 | 0.275 → 0.273 | 1.591 → 0.728 |
+| source | 4.112 → 4.366 | 9.964 → 7.845 | 0.949 → 0.891 | 2.786 → 2.640 |
+| rare | 2.800 → 2.757 | 5.678 → 7.421 | 0.293 → 0.283 | 1.034 → 0.767 |
+| cold_term | 3.323 → 3.388 | 12.366 → 7.772 | 0.246 → 0.253 | 1.125 → 1.239 |
+| common_translation | 3.052 → 2.789 | 6.723 → 6.390 | 1.260 → 1.179 | 3.197 → 3.460 |
+| japanese_inflection | 3.086 → 2.912 | 6.736 → 7.700 | 0.428 → 0.433 | 1.096 → 1.644 |
+| english_phrase | 2.194 → 2.030 | 6.322 → 5.355 | 0.630 → 0.686 | 2.318 → 1.962 |
+| filtered | 5.614 → 5.906 | 13.192 → 19.817 | 2.223 → 2.449 | 5.048 → 5.027 |
+| paging | 10.061 → 9.382 | 22.340 → 29.850 | 1.462 → 1.636 | 3.715 → 4.268 |
+| multiple_terms | 3.280 → 2.982 | 9.508 → 8.376 | 0.689 → 0.748 | 1.969 → 2.108 |
+| exclusion | 2.204 → 1.960 | 4.766 → 4.706 | 0.388 → 0.378 | 1.126 → 0.701 |
+| mixed_language | 1.227 → 1.366 | 2.973 → 3.932 | 0.325 → 0.320 | 1.015 → 1.269 |
+| three_terms | 53.926 → 50.499 | 95.469 → 92.777 | 0.752 → 0.808 | 2.591 → 1.547 |
+| deep_intersection | 49.606 → 45.033 | 68.812 → 67.882 | 2.039 → 2.373 | 4.719 → 5.230 |
+| mixed_group_sizes | 6.777 → 7.304 | 13.356 → 20.526 | 0.578 → 0.594 | 1.456 → 1.654 |
+| scattered_reads | 6.496 → 6.022 | 12.071 → 11.538 | 0.482 → 0.504 | 1.482 → 1.341 |
+| primary_citation_hydration | 1.349 → 1.200 | 3.144 → 4.633 | 0.068 → 0.067 | 0.270 → 0.085 |
+| scattered_100_citations | 8.053 → 7.730 | 23.110 → 13.577 | 0.363 → 0.369 | 1.390 → 0.921 |
 
 ## V9 source-specific compression
 
