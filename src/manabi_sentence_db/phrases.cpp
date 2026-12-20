@@ -28,7 +28,8 @@ void check(bool valid) {
 U word(const Byte *p) { return p[0] | (U(p[1]) << 8); }
 struct Entry {
     // The first six bytes hold short UTF-16 strings inline. Longer strings
-    // use an offset in the shared pool. A zero bit count selects a subtable.
+    // use an offset in the shared pool. In v5-v9, a zero bit count selects
+    // a subtable. In v10 this byte holds a context and a newline flag.
     U offset;
     uint16_t tail;
     Byte size;
@@ -51,7 +52,9 @@ constexpr U copy_count = sizeof(copy_base) / sizeof(U);
 U distance_bits(U position) {
     return position <= 1 ? 0 : std::min(12u, 32u - __builtin_clz(position - 1));
 }
+#include "context_book.hpp"
 struct Book {
+    ContextBook context;
     std::vector<Entry> table;
     std::vector<Byte> strings;
     std::vector<Node> tree;
@@ -83,16 +86,97 @@ struct Book {
                 tree.emplace_back();
             }
         }
-        check(!tree[state].code.bits);
+        check(!tree[state].code.bits && !tree[state].code.id);
         tree[state].code = code;
+    }
+    void load_context(const Byte *p, size_t n, bool encoder) {
+        check(n >= 65540);
+        U groups = word(p + 2);
+        check(groups && groups <= 4096 && n >= 65540 + groups * 16);
+        context.classes.assign(p + 4, p + 65540);
+        for (Byte c : context.classes)
+            check(c < 16);
+        const Byte *lens = p + 65540, *end = p + n;
+        p = lens + groups * 16;
+        std::vector<U> widths;
+        U entries = 0;
+        size_t bytes = 0;
+        for (U g = 0; g < groups; ++g) {
+            check(p < end && *p <= 15);
+            U count = 1u << *p++;
+            entries += count;
+            check(entries <= 1u << 20);
+            for (U i = 0; i < count; ++i) {
+                check(p < end && *p < 128 + copy_count);
+                U size = *p < 128 ? 2 * U(*p) : 0;
+                ++p;
+                check(size <= size_t(end - p));
+                if (size > 6)
+                    bytes += size;
+                p += size;
+            }
+        }
+        check(p == end);
+        table.reserve(entries);
+        strings.reserve(bytes + 16);
+        p = lens + groups * 16;
+        bool escape = false;
+        for (U g = 0; g < groups; ++g) {
+            U width = *p++;
+            widths.push_back(width);
+            for (U i = 0; i < (1u << width); ++i) {
+                U tag = *p++, size = tag < 128 ? tag * 2 : 0;
+                Code code{i, width, g + 1};
+                Entry e{0, 0, Byte(size), 0};
+                if (tag >= 128) {
+                    U k = tag - 128;
+                    check(!copies[k].id);
+                    copies[k] = code;
+                    e = {copy_base[k], uint16_t(copy_extra[k]), 1, 0};
+                } else {
+                    if (size == 0) {
+                        check(!escape && !width);
+                        escape = true;
+                        literal = code;
+                    } else {
+                        // The low nibble selects the next code table. Flag
+                        // expansions containing a row boundary for short reads.
+                        e.bits = context.classes[word(p + size - 2)];
+                        for (U j = 0; j < size; j += 2)
+                            if (word(p + j) == 10)
+                                e.bits |= 16;
+                        if (encoder)
+                            insert(p, size, code);
+                        if (size <= 6)
+                            std::memcpy(&e, p, size);
+                        else {
+                            e.offset = strings.size();
+                            strings.insert(strings.end(), p, p + size);
+                        }
+                    }
+                }
+                table.push_back(e);
+                p += size;
+            }
+        }
+        check(escape);
+        for (auto c : copies)
+            check(c.id);
+        strings.resize(bytes + 16);
+        context.build(lens, widths, encoder);
+        for (auto &node : tree)
+            std::sort(node.children.begin(), node.children.end());
     }
     void load(const Byte *p, size_t n, bool encoder) {
         check(n > 0 && n < 32 * 1024 * 1024);
-        table.resize(1u << prefix);
+
         if (encoder) {
             root.resize(65536);
             tree.emplace_back();
         }
+        if (n >= 2 && !p[0] && p[1] == 'C')
+            return load_context(p, n, encoder);
+        table.resize(1u << prefix);
         U base = 0, last = 0, escapes = 0;
         size_t pool_bytes = 0;
         // The canonical order groups all codes of the same length together.
@@ -183,7 +267,7 @@ struct Book {
         U count = n / 2;
         std::vector<Step> best(count + 1);
         std::vector<int> previous;
-        if (copies[0].bits) {
+        if (copies[0].bits || !context.codes.empty()) {
             std::array<int, 1024> last;
             last.fill(-1);
             previous.resize(count, -1);
@@ -196,12 +280,19 @@ struct Book {
         for (U i = count; i-- > 0;) {
             U ch = word(p + i * 2);
             auto &choice = best[i];
-            choice = {literal.bits + 16 + best[i + 1].cost, i + 1, literal};
+            bool adaptive = !context.codes.empty();
+            U ctx = adaptive && i ? context.classes[word(p + 2*i - 2)] : 0;
+            auto resolve = [&](Code c) { return adaptive ? context.resolve(c, ctx) : c; };
+            Code escape = resolve(literal);
+            choice = {escape.bits + 16 + best[i + 1].cost, i + 1, escape};
             U state = root[ch];
             for (U j = i + 1; state; ++j) {
                 const auto &node = tree[state];
-                if (node.code.bits && node.code.bits + best[j].cost < choice.cost)
-                    choice = {node.code.bits + best[j].cost, j, node.code};
+                if (node.code.bits || (adaptive && node.code.id)) {
+                    auto code = resolve(node.code);
+                    if (code.bits + best[j].cost < choice.cost)
+                        choice = {code.bits + best[j].cost, j, code};
+                }
                 if (j == count || node.children.empty())
                     break;
                 U next = word(p + 2 * j);
@@ -213,8 +304,8 @@ struct Book {
             }
             if (previous.empty())
                 continue;
-            // Each length has a fixed cost at this position. Once the
-            // nearest occurrence covers it, older matches cannot improve it.
+            // The nearest occurrence has the cheapest distance. In v10
+            // truncated binary spends one bit less on the closest matches.
             U covered = 1, probes = 0, bits = distance_bits(i);
             U limit = std::min(305u, count - i);
             for (int at = previous[i]; at >= 0 && i - at <= 4096 && covered < limit &&
@@ -225,11 +316,15 @@ struct Book {
                 while (covered < length) {
                     U len = ++covered;
                     U k = len < 10 ? len - 2 : len < 18 ? 8 : len < 50 ? 9 : 10;
-                    U extra = bits + copy_extra[k];
-                    U cost = copies[k].bits + extra + best[i + len].cost;
+                    U cut = adaptive ? (1u << bits) - std::min(i, 4096u) : 0;
+                    U dist = i - at - 1;
+                    U used = bits - (dist < cut);
+                    U extra = used + copy_extra[k];
+                    Code code = resolve(copies[k]);
+                    U cost = code.bits + extra + best[i + len].cost;
                     if (cost < choice.cost)
-                        choice = {cost, i + len, copies[k],
-                                  ((len - copy_base[k]) << bits) | (i - at - 1), extra};
+                        choice = {cost, i + len, code,
+                                  ((len - copy_base[k]) << used) | (dist < cut ? dist : dist + cut), extra};
                 }
             }
         }
@@ -254,7 +349,8 @@ struct Book {
             emit(c);
             if (best[i].bits)
                 emit({best[i].suffix, best[i].bits});
-            if (c.bits == literal.bits && c.value == literal.value)
+            if (context.codes.empty() ? (c.bits == literal.bits && c.value == literal.value)
+                                      : c.id == literal.id)
                 emit({word(p + 2 * i), 16});
         }
         if (pending)
@@ -284,8 +380,9 @@ struct Book {
         directory.insert(directory.end(), data.begin(), data.end());
         return directory;
     }
-    template <class Allocate>
-    void inflate_to(const Byte *p, size_t n, int group, Allocate allocate) const {
+    template <bool adaptive, bool partial = false, class Allocate>
+    void expand(const Byte *p, size_t n, int group, Allocate allocate,
+                U lines = 0, U *used = nullptr) const {
         U bytes;
         if (group == -1) {
             check(n >= 4);
@@ -308,8 +405,10 @@ struct Book {
         const Byte *end = p + n;
         uint64_t acc = 0;
         int have = 0;
+        constexpr U needed = adaptive ? 32 : maxbits;
+        U ctx = 0;
         auto refill = [&]() {
-            if (have >= int(maxbits))
+            if (have >= int(needed))
                 return;
             if (end - p >= 4) {
                 U v = U(p[0]) << 24 | U(p[1]) << 16 | U(p[2]) << 8 | p[3];
@@ -317,7 +416,7 @@ struct Book {
                 acc = (acc << 32) | v;
                 have += 32;
             } else
-                while (have < int(maxbits) && p < end) {
+                while (have < int(needed) && p < end) {
                     acc = (acc << 8) | *p++;
                     have += 8;
                 }
@@ -329,12 +428,26 @@ struct Book {
         while (bytes) {
             refill();
             check(have > 0);
-            U key = (acc << (64 - have)) >> (64 - maxbits);
-            Entry e = table[key >> (maxbits - prefix)];
-            if (!e.bits)
-                e = table[e.offset + ((key & ((1u << (maxbits - prefix)) - 1)) >> (e.size - 1))];
-            check(have >= e.bits && e.bits);
-            have -= e.bits;
+            auto start = dst;
+            Entry e;
+            if constexpr (adaptive) {
+                U key = (acc << (64 - have)) >> 32;
+                constexpr U high = ContextBook::prefix_bits;
+                auto slot = context.slots[(ctx << high) + (key >> (32 - high))];
+                if (!slot.bits)
+                    slot = context.slots[slot.first + ((key << high) >> (32 - slot.width))];
+                check(slot.bits && have >= int(slot.bits));
+                have -= slot.bits;
+                e = table[slot.first + (U(acc >> have) & ((1u << slot.width) - 1))];
+                ctx = e.bits & 15;
+            } else {
+                U key = (acc << (64 - have)) >> (64 - maxbits);
+                e = table[key >> (maxbits - prefix)];
+                if (!e.bits)
+                    e = table[e.offset + ((key & ((1u << (maxbits - prefix)) - 1)) >> (e.size - 1))];
+                check(have >= e.bits && e.bits);
+                have -= e.bits;
+            }
             if (!e.size) {
                 refill();
                 check(have >= 16);
@@ -342,16 +455,32 @@ struct Book {
                 U v = acc >> have;
                 *dst++ = v;
                 *dst++ = v >> 8;
+                if constexpr (adaptive)
+                    ctx = context.classes[v & 65535];
                 bytes -= 2;
             } else if (e.size == 1) {
                 U units = U(dst - begin) / 2;
                 U bits = distance_bits(units);
                 refill();
-                check(have >= int(bits + e.tail));
-                have -= bits + e.tail;
-                U suffix = U(acc >> have);
-                U length = e.offset + ((suffix >> bits) & ((1u << e.tail) - 1));
-                U distance = 1 + (suffix & ((1u << bits) - 1));
+                U distance, length;
+                if constexpr (adaptive) {
+                    check(units && have >= int(e.tail));
+                    have -= e.tail;
+                    length = e.offset + (U(acc >> have) & ((1u << e.tail) - 1));
+                    U cut = (1u << bits) - std::min(units, 4096u);
+                    U value = have ? U((acc << (64 - have)) >> 32) : 0;
+                    U d = bits ? value >> (32 - bits) : 0;
+                    bool short_code = (d >> 1) < cut;
+                    check(have >= int(bits - short_code));
+                    have -= bits - short_code;
+                    distance = 1 + (short_code ? d >> 1 : d - cut);
+                } else {
+                    check(have >= int(bits + e.tail));
+                    have -= bits + e.tail;
+                    U suffix = U(acc >> have);
+                    length = e.offset + ((suffix >> bits) & ((1u << e.tail) - 1));
+                    distance = 1 + (suffix & ((1u << bits) - 1));
+                }
                 check(distance <= units && length * 2 <= bytes);
                 auto from = dst - 2 * distance;
                 bytes -= length * 2;
@@ -363,6 +492,8 @@ struct Book {
                     for (U j = 0; j < length * 2; ++j)
                         *dst++ = *from++;
                 }
+                if constexpr (adaptive)
+                    ctx = context.classes[word(dst - 2)];
             } else {
                 check(e.size <= bytes);
                 if (e.size <= 6) {
@@ -379,8 +510,27 @@ struct Book {
                 dst += e.size;
                 bytes -= e.size;
             }
+            if constexpr (partial) {
+                if (e.size <= 1 || (e.bits & 16)) {
+                    for (auto q = start; q < dst; q += 2) {
+                        if (word(q) == 10 && !--lines) {
+                            *used = U(q - begin);
+                            return;
+                        }
+                    }
+                }
+            }
         }
+        if constexpr (partial)
+            check(false);
         check(p == end && have < 8 && (acc & ((1u << have) - 1)) == 0);
+    }
+    template <class Allocate>
+    void inflate_to(const Byte *p, size_t n, int group, Allocate allocate) const {
+        if (context.slots.empty())
+            expand<false>(p, n, group, allocate);
+        else
+            expand<true>(p, n, group, allocate);
     }
     void inflate(const Byte *p, size_t n, int group, std::vector<Byte> &raw) const {
         inflate_to(p, n, group, [&raw](U bytes) {
@@ -447,6 +597,32 @@ template <bool encode, bool trace = false> PyObject *transform(PyObject *, PyObj
             return PyBytes_FromStringAndSize((char *)data.data(), data.size());
         } else
             return b->decode(p, n, group);
+    } catch (const std::exception &ex) {
+        return PyErr_Format(PyExc_ValueError, "%s", ex.what());
+    }
+}
+// Read an early prefix of one eight-sentence restart. Full decoding is
+// still used for verification, complete scans and later rows.
+PyObject *read_lines(PyObject *, PyObject *args) {
+    const Byte *p;
+    Py_ssize_t n;
+    PyObject *model;
+    int group, lines;
+    if (!PyArg_ParseTuple(args, "Oy#ii", &model, &p, &n, &group, &lines))
+        return nullptr;
+    auto b = static_cast<Book *>(PyCapsule_GetPointer(model, name));
+    if (!b)
+        return nullptr;
+    try {
+        check(!b->context.slots.empty() && group >= 0 && group < 4 && lines > 0 && lines < 8);
+        Byte buffer[8192];
+        U used = 0;
+        b->expand<true, true>(p, n, group, [&](U bytes) {
+            check(bytes <= sizeof(buffer));
+            return buffer;
+        }, lines, &used);
+        int order = -1;
+        return PyUnicode_DecodeUTF16((const char *)buffer, used, "strict", &order);
     } catch (const std::exception &ex) {
         return PyErr_Format(PyExc_ValueError, "%s", ex.what());
     }
@@ -721,6 +897,7 @@ PyObject *work_line(PyObject *, PyObject *args) {
 #include "compact_streams.hpp"
 #include "resident_index.hpp"
 #include "citations.hpp"
+#include "linked_headers.hpp"
 
 PyMethodDef methods[] = {{"index_create", resident::create, METH_VARARGS, nullptr},
                          {"group_posting", resident::group_posting, METH_VARARGS, nullptr},
@@ -731,6 +908,9 @@ PyMethodDef methods[] = {{"index_create", resident::create, METH_VARARGS, nullpt
                          {"citation_events", stream<citations::pack<true>>, METH_VARARGS, nullptr},
                          {"pack_citations", stream<citations::pack<false>>, METH_VARARGS, nullptr},
                          {"unpack_citations", stream<citations::unpack>, METH_VARARGS, nullptr},
+                         {"header_events", stream<linked::pack<true>>, METH_VARARGS, nullptr},
+                         {"pack_linked", stream<linked::pack<false>>, METH_VARARGS, nullptr},
+                         {"unpack_linked", stream<linked::unpack>, METH_VARARGS, nullptr},
                          {"pack_header", stream<pack_header>, METH_VARARGS, nullptr},
                          {"unpack_header", stream<unpack_header>, METH_VARARGS, nullptr},
                          {"pack_lists", stream<pack_lists>, METH_VARARGS, nullptr},
@@ -744,6 +924,7 @@ PyMethodDef methods[] = {{"index_create", resident::create, METH_VARARGS, nullpt
                          {"load", load, METH_VARARGS, nullptr},
                          {"phrase_tokens", transform<true, true>, METH_VARARGS, nullptr},
                          {"encode", transform<true>, METH_VARARGS, nullptr},
+                         {"read_lines", read_lines, METH_VARARGS, nullptr},
                          {"decode", transform<false>, METH_VARARGS, nullptr},
                          {nullptr, nullptr, 0, nullptr}};
 PyModuleDef mod = {PyModuleDef_HEAD_INIT, "_manabi_phrases", nullptr, -1, methods};

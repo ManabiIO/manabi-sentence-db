@@ -150,27 +150,32 @@ def write_postings(db, reader):
     db.commit()
 
 
-def codes(freq):
-    """Build a canonical Huffman book. Raise the weight floor until the longest code fits 23 bits."""
+def code_lengths(weights, limit, step):
+    """Raise the weight floor until all Huffman codes fit within the limit."""
     import heapq
 
-    words = sorted(freq)
+    count = len(weights)
     floor = 1
     while True:
-        tree = [(max(floor, freq[w]), i) for i, w in enumerate(words)]
+        tree = [(max(floor, weight), i) for i, weight in enumerate(weights)]
         heapq.heapify(tree)
         parents = []
         while len(tree) > 1:
             a, i = heapq.heappop(tree)
             b, j = heapq.heappop(tree)
-            heapq.heappush(tree, (a + b, len(words) + len(parents)))
+            heapq.heappush(tree, (a + b, count + len(parents)))
             parents.append((i, j))
-        depths = [0] * (len(parents) + len(words))
+        depths = [0] * (len(parents) + count)
         for k, (i, j) in reversed(list(enumerate(parents))):
-            depths[i] = depths[j] = depths[k + len(words)] + 1
-        if max(depths) <= 23:
-            break
-        floor *= 2
+            depths[i] = depths[j] = depths[k + count] + 1
+        if max(depths) <= limit:
+            return depths[:count]
+        floor *= step
+
+
+def codes(freq):
+    words = sorted(freq)
+    depths = code_lengths([freq[w] for w in words], 23, 2)
     pairs = sorted(zip(depths[: len(words)], words, strict=True))
     return b"".join(
         bytes((bits, w[0]))

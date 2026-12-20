@@ -232,9 +232,10 @@ def write_streams(db, reader, workers):
 
 
 class StreamRows:
-    __slots__ = ("book", "data", "rows")
+    __slots__ = ("book", "data", "rows", "read_lines")
 
-    def __init__(self, book, data):
+    def __init__(self, book, data, read_lines=None):
+        self.read_lines = read_lines
         self.book = book
         self.data = data
         self.rows = [None] * 32
@@ -249,7 +250,15 @@ class StreamRows:
                 index += 32
             group = index // 8
             decode, model = self.book
-            store_group(self.rows, group, decode(model, self.data, group))
+            start = group * 8
+            if self.read_lines and index - start < 4 and self.rows[start] is None:
+                count = index - start + 2
+                lines = self.read_lines(model, self.data, group, count).split("\n")
+                if len(lines) != count:
+                    raise DataError("Invalid context prefix")
+                self.rows[start : start + count] = lines
+            else:
+                store_group(self.rows, group, decode(model, self.data, group))
             value = self.rows[index]
         return value
 
@@ -263,10 +272,17 @@ class StreamDecoder(PhraseDecoder):
         self.stream_book = dictionaries.get("stream_book", self.book)
         self.stream_books = dictionaries.get("source_books") or (self.stream_book,) * 256
         self.unpack = codec.unpack_header
+        self.linked = dictionaries.get("linked")
+        self.read_lines = dictionaries.get("read_lines")
 
     def _stream(self, blob):
         end = 2 + blob[1]
-        if blob[1]:
+        # Original headers have an even length (four bytes plus a
+        # sequence of 16-bit words). V10 adds one source-group byte.
+        if blob[1] & 1 and self.linked:
+            unpack, model = self.linked
+            head = unpack(model, blob[2:end])
+        elif blob[1]:
             head = self.unpack(self.model, blob[2:end])
         else:
             # Mixed-source blocks use the first row's book and a v5 header.
@@ -274,7 +290,7 @@ class StreamDecoder(PhraseDecoder):
             head = self.headers.decompress(blob[5:end], max_output_size=1024)
             if len(head) < 10 or head[9] != blob[2]:
                 raise DataError("Inconsistent source header")
-        return head, StreamRows(self.stream_books[blob[2]], blob[end:])
+        return head, StreamRows(self.stream_books[blob[2]], blob[end:], self.read_lines)
 
     def block(self, blob):
         if blob[0] == 254:
@@ -285,6 +301,7 @@ class StreamDecoder(PhraseDecoder):
         if blob[0] != 254:
             return super().decompress(blob)
         head, rows = self._stream(blob)
+        rows.read_lines = None
         return head + "\n".join(rows).encode("utf-16le")
 
 

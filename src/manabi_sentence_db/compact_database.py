@@ -54,6 +54,7 @@ from .compact_codec import (
 )
 from .compact_terms import lookup_term
 from .grouped_index import (
+    CONTEXT_VERSION,
     GROUPED_VERSION,
     LOCAL_VERSION,
     intersect,
@@ -1661,14 +1662,14 @@ class CompactCorpusReader:
             # Scan the short list of keys. Searching this WITHOUT ROWID tree
             # by key can pull large dictionary overflow pages into each open.
             meta = dict(self.conn.execute(
-                "SELECT k, v FROM meta WHERE k NOT GLOB 'zdict_*' "
+                "SELECT k, v FROM meta WHERE k NOT GLOB 'zdict_*' AND k NOT GLOB 'context_book.*' "
                 "AND k NOT IN ('phrase_book','gap_model','work_templates','stream_model','stream_book')"
             ))
             if "summary_json" not in meta:
                 raise DataError(f"Compact database missing meta.summary_json: {self.path}")
             self.summary = json.loads(meta["summary_json"].decode("utf-8"))
             self._resident = self.summary.get("schema_version") == RESIDENT_VERSION
-            self._grouped = self.summary.get("schema_version") in (GROUPED_VERSION, LOCAL_VERSION)
+            self._grouped = self.summary.get("schema_version") in (GROUPED_VERSION, LOCAL_VERSION, CONTEXT_VERSION)
             self._sparse_terms = self._grouped and bool(self.conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='term_fences'"
             ).fetchone())
@@ -1687,7 +1688,9 @@ class CompactCorpusReader:
             self._generation_key = file_key if _file_key(resolved) == file_key else None
             dictionaries = _dictionaries(self.conn, self._generation_key, self._phrases)
             self._models = dictionaries
-            if self.summary.get("schema_version") == LOCAL_VERSION and "source_books" not in dictionaries:
+            if self.summary.get("schema_version") == CONTEXT_VERSION and "linked" not in dictionaries:
+                raise DataError("Missing v10 header model")
+            if self.summary.get("schema_version") in (LOCAL_VERSION, CONTEXT_VERSION) and "source_books" not in dictionaries:
                 raise DataError("Missing source books")
             self._hot = None
             if self._resident and preload_index:
@@ -2419,7 +2422,7 @@ def verify_compact_database(
             ).fetchone()
             meta_schema = schema_row[0].decode("utf-8") if schema_row else None
             summary_schema = reader.summary.get("schema_version")
-            supported = (SCHEMA_VERSION, DENSE_VERSION, REFINED_VERSION, PHRASE_VERSION, STREAM_VERSION, RESIDENT_VERSION, GROUPED_VERSION, LOCAL_VERSION)
+            supported = (SCHEMA_VERSION, DENSE_VERSION, REFINED_VERSION, PHRASE_VERSION, STREAM_VERSION, RESIDENT_VERSION, GROUPED_VERSION, LOCAL_VERSION, CONTEXT_VERSION)
             if meta_schema != summary_schema or meta_schema not in supported:
                 raise DataError(
                     f"Unsupported schema_version: meta={meta_schema!r}, summary={summary_schema!r} "

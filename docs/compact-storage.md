@@ -1,13 +1,167 @@
 # Compact sentence storage
 
-The smallest verified file retains **61,196,048 sentences in 2,917,335,040 bytes**
-(2.917 GB or 2.717 GiB). This saves **55.80%** against the 6,599,606,272-byte
-original and **67,993,600 bytes** against the first v9 build. The SQLite file
-is self-contained. Use the native decoder with mapping off, the default.
+**V10 retains all 61,196,048 sentences in 2,829,352,960 bytes** (2.829 GB,
+2.635 GiB). The self-contained SQLite file is 57.13% smaller than the
+6,599,606,272-byte original. It saves another 87,982,080 bytes against
+[the smallest v9 build](#v9-with-refitted-phrase-pairs). Search stays on
+disk with mapping disabled.
+
+## V10 context codes and linked sentence headers
+
+The verified file is `manabi-contemporary-learner-k80-en.v10.sqlite3`.
+SHA-256 is `29446c5685ea7d36b21c81c374123f4e83475ed999d7723d4f0b4785b5ca8917`.
+This is schema 110. Upgrade the reader and native extension together before
+switching the database. They also read earlier formats. Keep v9 available
+for rollback. This work leaves the deployment unchanged.
+
+* Each eight-sentence restart begins with a fixed context. After each phrase,
+  the last UTF-16 unit selects one of 16 prefix tables. Frequent phrases get
+  individual codes. Less common phrases share a code with similarly frequent
+  phrases that start in the same character class. A fixed-width rank selects
+  the phrase within that group. The tables share the same text expansions.
+  Nearby matches also use truncated binary to encode copy distances.
+* The previous row's continuation flag can imply the next work and ordinal.
+  Otherwise the header encodes a work boundary alongside the flags, with
+  separate predictions for source changes and ordinal gaps. Conversion
+  checks reconstruction and retains the previous representation when
+  needed. Odd header lengths identify the new representation.
+* Re-encoding the text cut payloads by 56.17 MB. New headers saved another
+  27.96 MB before SQLite page packing. The new dictionaries live in four
+  independent metadata records and load once per generation across threads.
+  Posting lists, filters, restart sizes, ranking and page boundaries in the
+  search results are unchanged.
+* An early read can stop after the requested row and the following row.
+  Reading a later row of that group can require a second decode. Whole-group
+  verification and intersection scans still decode the complete restart.
+
+| SQLite component | v9 pairs MB | v10 MB |
+| --- | ---: | ---: |
+| Text and primary work references | 1,713.50 | 1,625.72 |
+| Models and metadata | 10.91 | 10.72 |
+| All other pages, including the lock-byte page | 1,192.92 | 1,192.92 |
+| **Total** | **2,917.34** | **2,829.35** |
+
+### Reproduce v10
+
+Start with the v9 pairs file and use fresh output paths. Training reuses
+the deterministic 105,000-block sample and its 10% holdout. The measured
+file was assembled in stages. The integrated trainer reproduced all four
+codebooks byte for byte. SQLite page layout can vary between builds.
+
+```sh
+mkdir -p build
+native="$PWD/build/compact-v10"
+uv run --locked python -m manabi_sentence_db.build_phrase_codec "$native"
+export PYTHONPATH="$native${PYTHONPATH:+:$PYTHONPATH}"
+stem=data/research/serving-compact-20261216/manabi-contemporary-learner-k80-en
+before="$stem.v9-pairs.sqlite3"
+target="$stem.v10.sqlite3"
+uv run --locked python -m manabi_sentence_db.repack_compact "$before" "$target" --context-phrases --workers 7
+uv run --locked python benchmarks/verify_compact_storage.py "$before" "$target" --workers 6
+uv run --locked python benchmarks/compact_storage.py --baseline "$before" --candidate "$target" --rounds 50
+uv run --locked python benchmarks/compact_memory.py "$target"
+uv run --locked python benchmarks/compact_memory.py "$target" --readers 8 --rounds 12 --citations 500
+```
+
+SQLite integrity and 3,000 sampled reads passed. The full v9 comparison
+verified every sentence and its provenance, all 239,800 frequent lists,
+300,756 rare blocks, 18,798 fences, 440,663 work blocks, 375,709 additional
+citation blocks, 248,647 translation records, sources, licenses and retained
+metadata. Lean v6 parity checks also matched on 3,000 random reads, 6,000
+rare keys, 750 searches, 200 deeper pages and 14 broad queries.
+
+### V10 serving measurements
+
+Three fresh processes each ran 16 queries and 7,100 random citation reads.
+Peak memory including Python was 80.8, 84.0 and 84.8 MB. Eight threads
+in one process peaked at 139.2 MB. The corresponding v9 measurements were
+83.0 MB for the median single reader and 141.1 MB for eight threads.
+Median open time was 91.9 ms. The measurements exclude OS file cache and
+are from separate runs on a shared Mac.
+
+Over twelve rounds of 16 queries and 500 random citation reads per thread,
+eight-reader RSS went from 139.8 to 140.9 MB. Search wall p50/p95 was
+59.6/283.6 ms, compared with 51.5/248.3 ms in the earlier v9 run.
+These concurrent runs were unpaired. Host load varied substantially.
+
+The paired comparisons below use 50 alternating rounds per workload,
+archived baseline readers and their corresponding native extensions.
+They exclude connection setup. A fresh reader has empty query caches.
+All responses matched. The CLI above uses the current reader on both sides.
+
+* Against the original v2, all 19 fresh and repeated medians improved.
+  CPU p95 also improved for all 19. Two fresh wall p95 values rose in the
+  50-round trial. On longer paired runs the cold term improved from 8.184
+  to 5.507 ms in 500 pairs, and primary citations from 6.546 to 5.611 ms
+  in 1,000 pairs.
+* Against v9 pairs, fresh medians improved for 14 of 19 wall timings and
+  15 of 19 CPU timings. Repeated medians improved for 10 wall timings and
+  14 CPU timings. A separate 1,000-pair test of the 20-result primary
+  citation page measured fresh wall p50/p95 of 1.465/3.398 ms on v9 and
+  1.383/3.376 ms on v10. CPU p95 rose from 2.503 to 2.574 ms. This measures
+  SQLite hydration for existing IDs. The separate I+1 vocabulary index
+  and end-to-end API are outside the test.
+
+In 500 alternating pairs per query, fresh-reader wall p95 improved for four
+of six workloads. It rose 0.86 ms for multi-term queries and 0.18 ms for
+common terms. CPU p95 fell for all six. All times below are in milliseconds.
+
+| Workload | Wall p50, v9 pairs → v10 | Wall p95 | CPU p50 | CPU p95 |
+| --- | ---: | ---: | ---: | ---: |
+| common_term | 2.572 → 2.516 | 6.087 → 6.270 | 2.316 → 2.223 | 4.073 → 3.831 |
+| source | 5.145 → 5.016 | 11.538 → 11.011 | 4.370 → 4.289 | 7.465 → 6.917 |
+| cold_term | 3.671 → 3.750 | 8.549 → 7.573 | 3.220 → 3.183 | 5.402 → 5.101 |
+| japanese_inflection | 3.985 → 3.663 | 9.100 → 8.115 | 3.375 → 3.156 | 5.644 → 5.640 |
+| filtered | 6.858 → 6.744 | 14.579 → 14.450 | 5.750 → 5.553 | 9.495 → 9.335 |
+| multiple_terms | 3.835 → 3.759 | 8.958 → 9.821 | 3.305 → 3.202 | 5.833 → 5.404 |
+
+| Workload | Fresh p50, v2 → v10 (ms) | Fresh p95 | Repeat p50 | Repeat p95 |
+| --- | ---: | ---: | ---: | ---: |
+| japanese | 4.587 → 3.150 | 12.663 → 6.881 | 1.310 → 0.395 | 3.166 → 1.212 |
+| common_term | 7.361 → 2.562 | 16.118 → 5.546 | 4.500 → 0.372 | 9.898 → 1.363 |
+| source | 24.226 → 5.406 | 42.707 → 11.608 | 15.132 → 1.335 | 34.893 → 2.903 |
+| rare | 5.257 → 3.103 | 17.033 → 8.684 | 0.944 → 0.352 | 2.877 → 0.987 |
+| cold_term | 5.948 → 4.152 | 11.785 → 16.440 | 0.647 → 0.330 | 2.230 → 1.007 |
+| common_translation | 28.528 → 4.060 | 49.447 → 9.812 | 23.854 → 1.691 | 50.178 → 4.211 |
+| japanese_inflection | 7.720 → 4.088 | 15.847 → 9.933 | 1.598 → 0.616 | 4.333 → 1.777 |
+| english_phrase | 11.740 → 2.627 | 21.529 → 9.781 | 9.617 → 1.046 | 17.589 → 2.760 |
+| filtered | 36.921 → 7.280 | 71.527 → 16.352 | 27.452 → 3.238 | 55.846 → 7.048 |
+| paging | 23.904 → 10.503 | 64.443 → 21.236 | 5.987 → 2.021 | 13.238 → 4.177 |
+| multiple_terms | 12.420 → 4.031 | 29.236 → 9.960 | 7.523 → 1.079 | 23.701 → 1.841 |
+| exclusion | 4.455 → 2.483 | 11.720 → 6.786 | 1.642 → 0.482 | 3.831 → 1.218 |
+| mixed_language | 9.414 → 1.829 | 17.902 → 3.860 | 7.869 → 0.454 | 16.033 → 1.392 |
+| three_terms | 373.588 → 63.376 | 727.108 → 138.419 | 367.948 → 1.220 | 702.988 → 2.675 |
+| deep_intersection | 90.522 → 55.425 | 159.678 → 107.212 | 42.678 → 2.845 | 92.755 → 5.178 |
+| mixed_group_sizes | 12.050 → 8.994 | 35.169 → 14.909 | 6.627 → 0.810 | 14.744 → 2.149 |
+| scattered_reads | 14.248 → 7.490 | 33.125 → 19.648 | 2.712 → 0.686 | 7.654 → 1.784 |
+| primary_citation_hydration | 2.402 → 1.756 | 5.832 → 6.342 | 0.316 → 0.086 | 0.863 → 0.213 |
+| scattered_100_citations | 19.464 → 9.984 | 46.119 → 30.491 | 2.187 → 0.502 | 8.549 → 1.433 |
+
+| Workload | Fresh p50, v9 pairs → v10 (ms) | Fresh p95 | Repeat p50 | Repeat p95 |
+| --- | ---: | ---: | ---: | ---: |
+| japanese | 3.845 → 3.804 | 8.522 → 7.906 | 0.408 → 0.395 | 1.179 → 1.329 |
+| common_term | 2.787 → 3.216 | 6.417 → 7.722 | 0.328 → 0.345 | 1.223 → 1.388 |
+| source | 6.293 → 6.928 | 13.659 → 15.042 | 1.589 → 1.614 | 6.432 → 3.693 |
+| rare | 5.507 → 3.867 | 11.130 → 8.092 | 0.409 → 0.365 | 1.759 → 1.691 |
+| cold_term | 4.685 → 4.621 | 10.901 → 11.105 | 0.361 → 0.320 | 1.293 → 1.450 |
+| common_translation | 4.987 → 4.263 | 9.607 → 11.100 | 2.013 → 1.891 | 4.332 → 5.310 |
+| japanese_inflection | 4.657 → 5.061 | 13.078 → 10.780 | 0.554 → 0.737 | 2.359 → 3.762 |
+| english_phrase | 3.725 → 3.355 | 8.742 → 7.351 | 1.283 → 0.959 | 3.494 → 2.960 |
+| filtered | 8.561 → 8.587 | 16.200 → 17.133 | 3.294 → 3.514 | 7.397 → 10.689 |
+| paging | 14.832 → 12.733 | 25.836 → 25.972 | 2.558 → 2.169 | 4.745 → 4.399 |
+| multiple_terms | 4.808 → 5.008 | 9.509 → 26.439 | 1.103 → 0.913 | 6.256 → 2.979 |
+| exclusion | 3.704 → 2.860 | 7.870 → 7.501 | 0.549 → 0.500 | 1.537 → 2.092 |
+| mixed_language | 1.916 → 1.908 | 4.948 → 4.836 | 0.428 → 0.455 | 1.194 → 2.012 |
+| three_terms | 81.400 → 75.560 | 133.811 → 119.844 | 1.149 → 1.194 | 3.860 → 3.215 |
+| deep_intersection | 72.694 → 61.454 | 132.848 → 128.563 | 3.238 → 3.288 | 8.363 → 8.221 |
+| mixed_group_sizes | 10.239 → 10.193 | 30.015 → 23.300 | 0.866 → 0.783 | 3.594 → 2.708 |
+| scattered_reads | 10.311 → 8.552 | 17.175 → 22.666 | 0.801 → 0.853 | 2.893 → 1.982 |
+| primary_citation_hydration | 1.724 → 1.679 | 5.056 → 5.597 | 0.082 → 0.087 | 0.421 → 0.633 |
+| scattered_100_citations | 10.676 → 10.550 | 28.780 → 21.444 | 0.490 → 0.428 | 2.596 → 2.585 |
 
 ## V9 with refitted phrase pairs
 
-The file is `manabi-contemporary-learner-k80-en.v9-pairs.sqlite3`.
+The 2,917,335,040-byte file is `manabi-contemporary-learner-k80-en.v9-pairs.sqlite3`.
 SHA-256 is `4594292a0592a22474ebb558c7d29153c2b493dd4781496c6f48d07be8519d8c`.
 It retains schema 109 and works with the original v9 reader. Keep the
 previous file available during rollout. No deployment switch is included.

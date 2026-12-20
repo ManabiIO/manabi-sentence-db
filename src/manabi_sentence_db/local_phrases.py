@@ -12,16 +12,25 @@ from .serialization import DataError
 from .stream_codec import StreamDecoder, _short_groups
 
 
-def write_text(db, reader, workers, routing, books, *, retire_legacy=False):
+def write_text(db, reader, workers, routing, books, *, retire_legacy=False, linked=None):
     import _manabi_phrases as codec
+
+    from .linked_blocks import rewrite
 
     # Store each decoder separately to avoid inflating all codebooks at
     # once when a serving process first opens the immutable generation.
-    encoded = bytearray(b"\0M9" + routing)
-    for book in books:
-        blob = zstandard.compress(book, 15)
-        encoded.extend(struct.pack("<I", len(blob)))
-        encoded.extend(blob)
+    if linked:
+        encoded = b"\0MC" + routing
+        db.executemany(
+            "INSERT INTO meta VALUES (?,?)",
+            ((f"context_book.{i}", zstandard.compress(book, 15)) for i, book in enumerate(books)),
+        )
+    else:
+        encoded = bytearray(b"\0M9" + routing)
+        for book in books:
+            blob = zstandard.compress(book, 15)
+            encoded.extend(struct.pack("<I", len(blob)))
+            encoded.extend(blob)
     db.execute("UPDATE meta SET v=? WHERE k='stream_book'", (encoded,))
     encoders = [codec.load(book, True) for book in books]
     state = local()
@@ -69,6 +78,8 @@ def write_text(db, reader, workers, routing, books, *, retire_legacy=False):
                 original[0] == 254 or (retire_legacy and original[0] == 255)
             ):
                 result = b"\0" + zstandard.compress(raw, 12)
+            if linked:
+                result = rewrite(state.old, result, *linked)
             out.append((key, result))
         return out
 

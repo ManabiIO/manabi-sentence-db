@@ -10,6 +10,7 @@ from .serialization import DataError
 
 GROUPED_VERSION = "compact-serving-v8"
 LOCAL_VERSION = "compact-serving-v9"
+CONTEXT_VERSION = "compact-serving-v10"
 _HEADER = struct.Struct("<BBII")
 _PREFIX = 1 << 21
 FENCE_STRIDE = 16

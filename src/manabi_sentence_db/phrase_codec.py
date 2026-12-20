@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import struct
+from codecs import utf_16_le_decode
 
 import zstandard
 
@@ -50,6 +51,28 @@ def _load_source_books(codec, data):
     return tuple(books[i] for i in routing)
 
 
+def _context_books(conn, codec, directory):
+    if len(directory) != 259 or max(directory[3:]) >= 4:
+        raise DataError("Invalid context book routing")
+    # Keep only one compressed BLOB and one training table in flight.
+    # Read length separately so SQLite does not sort the payloads.
+    keys = conn.execute(
+        "SELECT k FROM meta WHERE k GLOB 'context_book.[0-3]' ORDER BY length(v) DESC"
+    ).fetchall()
+    books = {}
+    for (key,) in keys:
+        row = conn.execute("SELECT v FROM meta WHERE k=?", (key,)).fetchone()
+        raw = zstandard.decompress(row[0])
+        del row
+        if not raw.startswith(b"\0C"):
+            raise DataError("Invalid context book")
+        books[int(key[-1])] = (codec.decode, codec.load(raw))
+        del raw
+    if not set(directory[3:]) <= books.keys():
+        raise DataError("Missing context book")
+    return tuple(books[i] for i in directory[3:])
+
+
 def load_models(conn, dictionaries):
     try:
         import _manabi_phrases as codec
@@ -65,8 +88,18 @@ def load_models(conn, dictionaries):
     for key, target in (("stream_book", "stream_book"), ("phrase_book", "book")):
         if key == "stream_book" and key not in models:
             continue
-        if key == "stream_book" and models[key].startswith(b"\0M9"):
-            dictionaries["source_books"] = _load_source_books(codec, models.pop(key))
+        if key == "stream_book" and models[key].startswith((b"\0M9", b"\0MC")):
+            if models[key].startswith(b"\0MC"):
+                if not hasattr(codec, "read_lines"):
+                    raise DataError("Rebuild the native codec for compact-serving-v10")
+                linked = conn.execute("SELECT v FROM meta WHERE k='linked_model'").fetchone()
+                if not linked:
+                    raise DataError("Missing v10 header model")
+                dictionaries["read_lines"] = codec.read_lines
+                dictionaries["linked"] = (codec.unpack_linked, codec.gap_load(linked[0]))
+                dictionaries["source_books"] = _context_books(conn, codec, models.pop(key))
+            else:
+                dictionaries["source_books"] = _load_source_books(codec, models.pop(key))
             model = conn.execute("SELECT v FROM meta WHERE k='citation_model'").fetchone()
             if model is None:
                 raise DataError("Missing citation model")
@@ -86,7 +119,7 @@ def load_models(conn, dictionaries):
 def store_group(rows, group, raw):
     """Materialize one restart group, including a short final group."""
     start = 8 * group
-    lines = raw.decode("utf-16le").split("\n")
+    lines = utf_16_le_decode(raw, "strict", True)[0].split("\n")
     if len(lines) != min(8, len(rows) - start):
         raise DataError("Invalid phrase group")
     rows[start : start + 8] = lines

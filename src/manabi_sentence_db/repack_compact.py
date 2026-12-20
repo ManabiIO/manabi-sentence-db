@@ -1,4 +1,4 @@
-"""Repack an immutable zstd-postings bundle (v2 through v9)."""
+"""Repack an immutable zstd-postings bundle (v2 through v10)."""
 
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ from .compact_database import (
     _unpack_text_block,
     verify_compact_database,
 )
-from .grouped_index import GROUPED_VERSION, LOCAL_VERSION, write_grouped
+from .grouped_index import CONTEXT_VERSION, GROUPED_VERSION, LOCAL_VERSION, write_grouped
 from .phrase_codec import PHRASE_VERSION
 from .resident_index import RESIDENT_VERSION, write_resident
 from .serialization import DataError, canonical_json
@@ -206,6 +206,7 @@ def _prepare_output(db, reader, version, *, lean=False):
         RESIDENT_VERSION,
         GROUPED_VERSION,
         LOCAL_VERSION,
+        CONTEXT_VERSION,
     )
     user_version = {
         DENSE_VERSION: 103,
@@ -215,6 +216,7 @@ def _prepare_output(db, reader, version, *, lean=False):
         RESIDENT_VERSION: 107,
         GROUPED_VERSION: 108,
         LOCAL_VERSION: 109,
+        CONTEXT_VERSION: 110,
     }[version]
     db.executescript(f"""
         PRAGMA page_size=32768;
@@ -227,7 +229,7 @@ def _prepare_output(db, reader, version, *, lean=False):
         CREATE TABLE work_blocks(block_id INTEGER PRIMARY KEY,zblob BLOB NOT NULL);
         CREATE TABLE translations(sid INTEGER PRIMARY KEY,zblob BLOB NOT NULL);
         CREATE TABLE hot_postings(term TEXT UNIQUE NOT NULL,df INTEGER NOT NULL,blob BLOB NOT NULL);
-        CREATE TABLE term_blocks(first_term TEXT {"NOT NULL" if version in (GROUPED_VERSION, LOCAL_VERSION) else "PRIMARY KEY"},zblob BLOB NOT NULL)
+        CREATE TABLE term_blocks(first_term TEXT {"NOT NULL" if version in (GROUPED_VERSION, LOCAL_VERSION, CONTEXT_VERSION) else "PRIMARY KEY"},zblob BLOB NOT NULL)
             {"" if refined else "WITHOUT ROWID"};
     """)
     db.execute("ATTACH DATABASE ? AS old", (reader.path.as_uri() + "?mode=ro&immutable=1",))
@@ -309,8 +311,24 @@ def repack(
     grouped: bool = False,
     local_phrases: bool = False,
     phrase_pairs: bool = False,
+    context_phrases: bool = False,
 ) -> dict:
-    if sum((refine, phrases, streams, resident, lean, grouped, local_phrases, phrase_pairs)) > 1:
+    if (
+        sum(
+            (
+                refine,
+                phrases,
+                streams,
+                resident,
+                lean,
+                grouped,
+                local_phrases,
+                phrase_pairs,
+                context_phrases,
+            )
+        )
+        > 1
+    ):
         raise DataError("Choose one conversion per invocation")
     if workers < 1 or not 1 <= level <= 19:
         raise DataError("Expected positive worker count and compression level 1–19")
@@ -325,7 +343,14 @@ def repack(
             CompactCorpusReader(source, preload_index=False) as reader,
             closing(sqlite3.connect(stage.as_uri(), uri=True)) as db,
         ):
-            if phrase_pairs:
+            if context_phrases:
+                if reader.summary.get("schema_version") != LOCAL_VERSION:
+                    raise DataError("Context conversion requires compact-serving-v9")
+                from .context_phrases import write_context
+
+                _prepare_output(db, reader, CONTEXT_VERSION)
+                write_context(db, reader, workers)
+            elif phrase_pairs:
                 if reader.summary.get("schema_version") != LOCAL_VERSION:
                     raise DataError("Pair training requires compact-serving-v9")
                 from .phrase_pairs import write_pairs
@@ -419,6 +444,9 @@ def main():
     parser.add_argument("--local-phrases", action="store_true", help="Convert v8 to disk-backed v9")
     parser.add_argument(
         "--phrase-pairs", action="store_true", help="Mine source-specific phrase pairs in v9"
+    )
+    parser.add_argument(
+        "--context-phrases", action="store_true", help="Convert v9 to context-coded v10"
     )
     args = parser.parse_args()
     print(json.dumps(repack(**vars(args)), indent=2))

@@ -116,6 +116,18 @@ def test_v9_roundtrip(tmp_path, phrase_codec):
         for query in ("パン", "パン en:bread", "新しい", "パン -メロンパン", "星雲"):
             assert new.search_with_meta(query) == old.search_with_meta(query)
 
+    v10 = tmp_path / "v10"
+    with pytest.raises(DataError, match="compact-serving-v9"):
+        repack(paths[8], v10, context_phrases=True)
+    repack(lean, v10, workers=2, context_phrases=True)
+    with CompactCorpusReader(lean) as old, CompactCorpusReader(v10) as new:
+        assert new.conn.execute("PRAGMA user_version").fetchone() == (110,)
+        assert not new._resident and new._grouped
+        for sid in range(old.summary["counts"]["sentences"]):
+            assert new.get_sentence(sid) == old.get_sentence(sid)
+        for query in ("パン", "パン en:bread", "新しい", "パン -メロンパン", "星雲"):
+            assert new.search_with_meta(query) == old.search_with_meta(query)
+
 
 def test_pair_training_reparses_and_keeps_literals(phrase_codec):
     from manabi_sentence_db.phrase_pairs import _refit
@@ -146,3 +158,55 @@ def test_pooled_phrases_and_short_tails(phrase_codec):
             assert phrase_codec.decode(decoder, data) == raw
             with pytest.raises(ValueError):
                 phrase_codec.decode(decoder, data[:-1])
+
+
+def test_context_ranks_copies_and_invalid_books(phrase_codec):
+    from manabi_sentence_db.context_phrases import _book, _family
+
+    weights = {bytes([k]): 100 for k in range(128, 139)}
+    weights[b""] = 2
+    weights.update({chr(i).encode("utf-16le"): 5 for i in range(0x4E00, 0x5400)})
+    table = _book(codes(weights), [], bytes(map(_family, range(65536))))
+    encoder, decoder = phrase_codec.load(table, True), phrase_codec.load(table)
+    rows = [("京" * (i + 1) + "🍵" * 20 + "京都" + chr(0x5300 + i)) for i in range(32)]
+    data = _short_groups(phrase_codec.encode(encoder, "\n".join(rows).encode("utf-16le")))
+    for group in (2, 0, 3, 1):
+        expected = "\n".join(rows[group * 8 : group * 8 + 8]).encode("utf-16le")
+        assert phrase_codec.decode(decoder, data, group) == expected
+        for count in range(1, 8):
+            assert phrase_codec.read_lines(decoder, data, group, count) == "\n".join(
+                rows[group * 8 : group * 8 + count]
+            )
+    for group, count in ((-1, 1), (4, 1), (0, 0), (0, 8)):
+        with pytest.raises(ValueError):
+            phrase_codec.read_lines(decoder, data, group, count)
+    with pytest.raises(ValueError):
+        phrase_codec.decode(decoder, data[:-1], 3)
+    for bad in (
+        table[:-1],
+        table[:4],
+        table[:4] + b"\xff" + table[5:],
+        table[:65540] + b"\0" + table[65541:],
+    ):
+        with pytest.raises(ValueError):
+            phrase_codec.load(bad)
+
+
+def test_linked_header_source_changes_and_fallback(phrase_codec):
+    from manabi_sentence_db.compact_codec import pack_block
+    from manabi_sentence_db.pack_phrases import split_block
+
+    model = phrase_codec.gap_load(struct.pack("<32H", *range(128, 4097, 128)) * 32)
+    rows = [
+        (42 if i < 16 else 35, 2 if i % 2 == 0 else 1, 400 + i * 2 - i % 2, "京") for i in range(32)
+    ]
+    works = [100 if i < 16 else 102 for i in range(32)]
+    head, _ = split_block(pack_block(rows, works))
+    packed = phrase_codec.pack_linked(model, b"\x05" + head)
+    encoded = head[9:10] + head[1:4] + b"\x05" + packed
+    assert phrase_codec.unpack_linked(model, encoded) == head
+    with pytest.raises(ValueError):
+        phrase_codec.unpack_linked(model, encoded[:-2])
+    rows[1] = (42, 1, 430, "京")
+    head, _ = split_block(pack_block(rows, works))
+    assert phrase_codec.pack_linked(model, b"\x05" + head) is None

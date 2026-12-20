@@ -1,4 +1,4 @@
-"""Compare v3–v7 to the original v2, or v8/v9 to their immediate inputs."""
+"""Compare v3–v7 to the original v2, or v8–v10 to their immediate inputs."""
 
 from __future__ import annotations
 
@@ -27,7 +27,13 @@ from manabi_sentence_db.compact_database import (
     _unpack_text_block,
 )
 from manabi_sentence_db.compact_terms import unpack_terms
-from manabi_sentence_db.grouped_index import FENCE_STRIDE, GROUPED_VERSION, LOCAL_VERSION, split
+from manabi_sentence_db.grouped_index import (
+    CONTEXT_VERSION,
+    FENCE_STRIDE,
+    GROUPED_VERSION,
+    LOCAL_VERSION,
+    split,
+)
 from manabi_sentence_db.phrase_codec import PHRASE_VERSION
 from manabi_sentence_db.resident_index import RESIDENT_VERSION
 from manabi_sentence_db.serialization import DataError
@@ -316,7 +322,13 @@ def _compare_local_tables(a, b):
         "hot_postings",
     ):
         sql = f"SELECT * FROM {table} ORDER BY rowid"
-        if table == "meta" and repacked:
+        if table == "meta" and b.summary["schema_version"] == CONTEXT_VERSION:
+            sql = (
+                "SELECT * FROM meta WHERE k NOT IN ('phrase_book','stream_book',"
+                "'schema_version','summary_json','linked_model') "
+                "AND k NOT GLOB 'context_book.[0-3]' ORDER BY k"
+            )
+        elif table == "meta" and repacked:
             # The two v9 repacks may change only text books and dictionaries.
             # Every affected payload is decoded and compared separately.
             sql = (
@@ -365,6 +377,11 @@ def verify(before, after, workers):
         expected = dict(a.summary, schema_version=version)
         if b._refined:
             expected["work_block_size"] = REFINED_WORK_SIZE
+        if version == CONTEXT_VERSION:
+            if a.summary["schema_version"] != LOCAL_VERSION or expected != b.summary:
+                raise DataError("Expected v10 and its matching v9 input")
+            _verify_local(a, b, workers)
+            return
         if version == LOCAL_VERSION:
             if (
                 a.summary["schema_version"] not in (GROUPED_VERSION, LOCAL_VERSION)
